@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import base64
+import collections
 import csv
 import datetime as _dt
 import math
@@ -282,106 +283,341 @@ class RepackDialog(tk.Toplevel):
 
 
 class GarSchemeDialog(tk.Toplevel):
-    """Pick one of GARbro's XP3 encryption schemes (identified by game title)."""
+    """Pick a GARbro XP3 scheme by algorithm type/title, or auto-probe a list."""
 
     def __init__(self, app: "KrkrXP3Manager", rows: list[tuple[str, str]]):
         super().__init__(app.root)
         self.app = app
-        self.rows = rows
+        self.rows = sorted(rows, key=lambda r: (r[1].casefold(), r[0].casefold()))
+        self.type_counts = collections.Counter(t for _, t in self.rows)
+        self.enc_n = sum(1 for _, t in self.rows if "nocrypt" not in t.lower())
         self.result: str | None = None
+        self.auto_candidates: list[str] | None = None
         self._visible: list[tuple[str, str]] = []
-        self.title("GARbro 加密方案")
-        self.geometry("780x600")
-        self.minsize(580, 380)
+        self._sort_col = "type"
+        self._sort_reverse = False
+        C = app.colors
+        self.title("GARbro 加密方案库")
+        self.geometry("1040x700")
+        self.minsize(820, 520)
+        self.configure(bg=C["bg"])
         self.transient(app.root)
         self.grab_set()
 
-        outer = ttk.Frame(self, padding=12)
+        outer = tk.Frame(self, bg=C["bg"], padx=16, pady=14)
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(2, weight=1)
+        outer.rowconfigure(3, weight=1)
 
-        enc_n = sum(1 for _title, typ in rows if "nocrypt" not in typ.lower())
-        intro = (
-            f"GARbro 共有 {len(rows):,} 条 XP3 方案，其中 {enc_n:,} 条带加密。\n"
-            "先输入游戏标题或加密算法类型筛选，再在列表中选中一项。"
-        )
-        ttk.Label(outer, text=intro, justify="left").grid(row=0, column=0, sticky="w")
+        tk.Label(outer, text="GARbro 方案库", bg=C["bg"], fg=C["text"],
+                 font=("Microsoft YaHei UI", 16, "bold")).grid(row=0, column=0, sticky="w")
+        intro = (f"共 {len(self.rows):,} 条 XP3 方案 · {len(self.type_counts)} 种算法 · "
+                 f"{self.enc_n:,} 条带加密。已按加密类型排序。\n"
+                 "可按游戏标题或加密类型检索；选中后解包，或让 GARbro 按当前列表自动试解。")
+        tk.Label(outer, text=intro, bg=C["bg"], fg=C["muted"], justify="left",
+                 font=("Microsoft YaHei UI", 9)).grid(row=1, column=0, sticky="w", pady=(2, 10))
 
-        frow = ttk.Frame(outer)
-        frow.grid(row=1, column=0, sticky="ew", pady=(8, 4))
+        frow = tk.Frame(outer, bg=C["bg"])
+        frow.grid(row=2, column=0, sticky="ew", pady=(0, 8))
         frow.columnconfigure(1, weight=1)
-        ttk.Label(frow, text="筛选：").grid(row=0, column=0, sticky="w")
+        tk.Label(frow, text="搜索", bg=C["bg"], fg=C["muted"]).grid(row=0, column=0, sticky="w", padx=(0, 6))
         self.filter_var = tk.StringVar()
         entry = ttk.Entry(frow, textvariable=self.filter_var)
-        entry.grid(row=0, column=1, sticky="ew", padx=(2, 8))
+        entry.grid(row=0, column=1, sticky="ew", padx=(0, 8))
+        tk.Label(frow, text="类型", bg=C["bg"], fg=C["muted"]).grid(row=0, column=2, sticky="w", padx=(0, 4))
+        type_values = ["全部类型", f"全部加密类型（{self.enc_n}）"] + [
+            f"{t}  ({n})" for t, n in sorted(self.type_counts.items(), key=lambda kv: (-kv[1], kv[0].casefold()))
+        ]
+        self._type_map = {f"{t}  ({n})": t for t, n in self.type_counts.items()}
+        self.type_var = tk.StringVar(value="全部类型")
+        self.type_combo = ttk.Combobox(frow, textvariable=self.type_var, values=type_values,
+                                       state="readonly", width=28)
+        self.type_combo.grid(row=0, column=3, sticky="w", padx=(0, 8))
         self.count_var = tk.StringVar()
-        ttk.Label(frow, textvariable=self.count_var, style="Hint.TLabel").grid(row=0, column=2)
+        tk.Label(frow, textvariable=self.count_var, bg=C["bg"], fg=C["accent"],
+                 font=("Microsoft YaHei UI", 9, "bold")).grid(row=0, column=4, sticky="e")
         entry.bind("<Return>", lambda _e: self._choose())
 
-        lf = ttk.Frame(outer)
-        lf.grid(row=2, column=0, sticky="nsew")
+        lf = tk.Frame(outer, bg=C["card"], highlightthickness=1, highlightbackground=C["border"])
+        lf.grid(row=3, column=0, sticky="nsew")
         lf.rowconfigure(0, weight=1)
         lf.columnconfigure(0, weight=1)
-        self.listbox = tk.Listbox(
-            lf, activestyle="dotbox", exportselection=False,
-            font=("Microsoft YaHei UI", 9),
+        self.scheme_tree = ttk.Treeview(
+            lf, columns=("type", "title"), show="headings", selectmode="browse", height=18,
         )
-        sb = ttk.Scrollbar(lf, orient="vertical", command=self.listbox.yview)
-        self.listbox.configure(yscrollcommand=sb.set)
-        self.listbox.grid(row=0, column=0, sticky="nsew")
+        self.scheme_tree.heading("type", text="加密类型", command=lambda: self._sort_by("type"))
+        self.scheme_tree.heading("title", text="游戏 / 方案标题", command=lambda: self._sort_by("title"))
+        self.scheme_tree.column("type", width=190, stretch=False, anchor="w")
+        self.scheme_tree.column("title", width=760, stretch=True, anchor="w")
+        sb = ttk.Scrollbar(lf, orient="vertical", command=self.scheme_tree.yview)
+        self.scheme_tree.configure(yscrollcommand=sb.set)
+        self.scheme_tree.grid(row=0, column=0, sticky="nsew", padx=(1, 0), pady=1)
         sb.grid(row=0, column=1, sticky="ns")
-        self.listbox.bind("<Double-Button-1>", lambda _e: self._choose())
-        self.listbox.bind("<Return>", lambda _e: self._choose())
+        self.scheme_tree.bind("<Double-Button-1>", lambda _e: self._choose())
+        self.scheme_tree.bind("<Return>", lambda _e: self._choose())
 
-        ttk.Label(
+        tk.Label(
             outer,
-            text="提示：选错方案时，GARbro 通常会把归档识别失败或解出乱码；换一个候选再试。原归档不会被修改。",
-            style="Hint.TLabel",
-            wraplength=740,
-            justify="left",
-        ).grid(row=3, column=0, sticky="w", pady=(6, 2))
+            text="自动尝试：对当前筛选出的候选逐个试解，用文件魔数和文本特征打分，命中后继续解包。原归档不会被修改。",
+            bg=C["bg"], fg=C["muted"], justify="left",
+            font=("Microsoft YaHei UI", 9),
+        ).grid(row=4, column=0, sticky="w", pady=(8, 2))
 
-        bar = ttk.Frame(outer)
-        bar.grid(row=4, column=0, sticky="e", pady=(6, 0))
-        ttk.Button(bar, text="取消", command=self.destroy).pack(side="right", padx=(6, 0))
-        ttk.Button(bar, text="使用所选方案", command=self._choose).pack(side="right")
+        bar = tk.Frame(outer, bg=C["bg"])
+        bar.grid(row=5, column=0, sticky="e", pady=(8, 0))
+        ttk.Button(bar, text="取消", style="Tool.TButton", command=self.destroy).pack(side="right", padx=(6, 0))
+        ttk.Button(bar, text="自动尝试当前列表", style="Tool.TButton",
+                   command=self._auto).pack(side="right", padx=(6, 0))
+        ttk.Button(bar, text="使用所选方案", style="Accent.TButton",
+                   command=self._choose).pack(side="right")
         self.bind("<Escape>", lambda _e: self.destroy())
 
         try:
             self.filter_var.trace_add("write", lambda *_: self._populate())
         except AttributeError:
             self.filter_var.trace("w", lambda *_: self._populate())
+        self.type_combo.bind("<<ComboboxSelected>>", lambda _e: self._populate())
         self._populate()
         entry.focus_set()
 
-    def _populate(self):
-        text = self.filter_var.get().strip().lower()
-        if text:
-            shown = [(t, k) for t, k in self.rows if text in t.lower() or text in k.lower()]
+    def _sort_by(self, column: str):
+        if self._sort_col == column:
+            self._sort_reverse = not self._sort_reverse
         else:
-            shown = list(self.rows)
+            self._sort_col = column
+            self._sort_reverse = False
+        self._populate()
+
+    def _populate(self):
+        text = self.filter_var.get().strip().casefold()
+        want = self.type_var.get()
+        if want == "全部类型":
+            want_type = None
+        elif want.startswith("全部加密类型"):
+            want_type = "__ENC__"
+        else:
+            want_type = self._type_map.get(want, want)
+        shown = []
+        for title, typ in self.rows:
+            if want_type == "__ENC__" and "nocrypt" in typ.lower():
+                continue
+            if want_type and want_type != "__ENC__" and typ != want_type:
+                continue
+            if text and text not in title.casefold() and text not in typ.casefold():
+                continue
+            shown.append((title, typ))
+        if self._sort_col == "title":
+            shown.sort(key=lambda r: (r[0].casefold(), r[1].casefold()), reverse=self._sort_reverse)
+        else:
+            shown.sort(key=lambda r: (r[1].casefold(), r[0].casefold()), reverse=self._sort_reverse)
         self._visible = shown
-        self.listbox.delete(0, "end")
-        for title, typ in shown:
-            self.listbox.insert("end", f"{title}    [{typ}]")
+        self.scheme_tree.delete(*self.scheme_tree.get_children(""))
+        for i, (title, typ) in enumerate(shown):
+            self.scheme_tree.insert("", "end", iid=f"S{i}", values=(typ, title))
         self.count_var.set(f"显示 {len(shown):,} / {len(self.rows):,}")
 
+    def _ask_auto_confirm(self, shown: int) -> bool:
+        if shown <= 1:
+            return True
+        n_try = min(shown, 240)
+        return messagebox.askyesno(
+            "自动尝试 GARbro 方案",
+            f"将按当前列表逐条尝试 {n_try:,} 条方案。\n"
+            "只用文件魔数和文本特征试探，命中后会自动继续解包；原归档不受影响。\n\n"
+            "继续吗？",
+            parent=self,
+        )
+
+    def _auto(self):
+        if not self._visible:
+            messagebox.showinfo("没有候选", "当前筛选条件下没有可尝试的方案。", parent=self)
+            return
+        if not self._ask_auto_confirm(len(self._visible)):
+            return
+        self.auto_candidates = [title for title, _typ in self._visible[:240]]
+        self.result = None
+        self.destroy()
+
     def _choose(self):
-        sel = self.listbox.curselection()
+        sel = self.scheme_tree.selection()
         if not sel:
             messagebox.showinfo("还没选", "请先在列表里选中一个方案。", parent=self)
             return
-        self.result = self._visible[sel[0]][0]
+        self.result = self._visible[self.scheme_tree.index(sel[0])][0]
+        self.auto_candidates = None
         self.destroy()
+
+
+class BlueKiriConsole(tk.Toplevel):
+    """Embedded terminal for BlueKiri's text split / TL insert tools.
+
+    Menu 1/2 (XP3 extract/repack) now use krkrxp3; the remaining menu items
+    (split text, TL read/reinsert, etc.) are still driven by BlueKiri's own
+    interactive script.  This keeps that flow inside the toolkit instead of
+    flashing a separate console window.
+    """
+
+    def __init__(self, app: "KrkrXP3Manager"):
+        super().__init__(app.root)
+        self.app = app
+        self.C = app.colors
+        self._proc: subprocess.Popen | None = None
+        self._q: queue.Queue = queue.Queue()
+        self._reader_thread: threading.Thread | None = None
+        self._script = HERE.parent.parent / "BlueKiri" / "blueKiri.py"
+        self.title("BlueKiri 文本工具 · KiriKiri 工坊")
+        self.geometry("940x600")
+        self.minsize(680, 400)
+        self.configure(bg=self.C["bg"])
+        self.transient(app.root)
+
+        C = self.C
+        top = tk.Frame(self, bg=C["bg"])
+        top.pack(fill="x", padx=14, pady=(12, 4))
+        tk.Label(top, text="BlueKiri 文本工具", bg=C["bg"], fg=C["text"],
+                 font=("Microsoft YaHei UI", 13, "bold")).pack(side="left")
+        tk.Label(top, text="  文本拆分 / 读取 / 回填 · 菜单 1、2 已改用 KrkrXP3 引擎",
+                 bg=C["bg"], fg=C["muted"], font=("Microsoft YaHei UI", 9)).pack(side="left")
+        tk.Label(top, text="FILTER TEXT WORKSHOP", bg=C["bg"], fg=C["accent"],
+                 font=("Segoe UI", 7, "bold")).pack(side="right")
+
+        body = tk.Frame(self, bg=C["card"], highlightthickness=1, highlightbackground=C["border"])
+        body.pack(fill="both", expand=True, padx=14, pady=(4, 8))
+        self.text = tk.Text(body, bg="#08111e", fg="#cfe2f5", insertbackground=C["text"],
+                            selectbackground=C["sel"], font=("Consolas", 10), relief="flat",
+                            bd=0, wrap="word", padx=10, pady=8, state="disabled")
+        sb = ttk.Scrollbar(body, orient="vertical", command=self.text.yview)
+        self.text.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.text.pack(side="left", fill="both", expand=True)
+
+        input_row = tk.Frame(self, bg=C["bg"])
+        input_row.pack(fill="x", padx=14, pady=(0, 4))
+        tk.Label(input_row, text="›", bg=C["bg"], fg=C["accent"],
+                 font=("Consolas", 18, "bold")).pack(side="left", padx=(2, 6))
+        self.entry = ttk.Entry(input_row)
+        self.entry.pack(side="left", fill="x", expand=True, padx=(0, 6), pady=4)
+        self.entry.bind("<Return>", lambda _e: self._send())
+        ttk.Button(input_row, text="发送", style="Accent.TButton", command=self._send).pack(side="left", padx=(0, 4))
+        ttk.Button(input_row, text="重新启动", style="Tool.TButton", command=self._restart).pack(side="left", padx=(0, 4))
+        ttk.Button(input_row, text="关闭", style="Tool.TButton", command=self._on_close).pack(side="left")
+
+        tk.Label(self, text="输入 BlueKiri 菜单编号或参数后回车。关闭窗口会结束后台 Python 进程；不会改动原归档。",
+                 bg=C["bg"], fg=C["muted"], font=("Microsoft YaHei UI", 8)).pack(anchor="w", padx=16, pady=(0, 10))
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.after(100, self._start)
+        self.after(80, self._poll)
+        self.entry.focus_set()
+
+    def _append(self, text: str):
+        try:
+            self.text.configure(state="normal")
+            self.text.insert("end", text)
+            self.text.see("end")
+            self.text.configure(state="disabled")
+        except tk.TclError:
+            pass
+
+    def _start(self):
+        if not self._script.is_file():
+            self._append(f"[无法启动] 找不到 {self._script}\n")
+            return
+        env = os.environ.copy()
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        try:
+            self._proc = subprocess.Popen(
+                [sys.executable, "-u", str(self._script)],
+                cwd=str(self._script.parent),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace", bufsize=0,
+                env=env, creationflags=NO_WINDOW,
+            )
+        except Exception as exc:
+            self._append(f"[无法启动 BlueKiri] {exc}\n")
+            self._proc = None
+            return
+
+        def reader():
+            try:
+                assert self._proc is not None and self._proc.stdout is not None
+                while True:
+                    ch = self._proc.stdout.read(1)
+                    if not ch:
+                        break
+                    self._q.put(ch)
+            except Exception as exc:
+                self._q.put(f"\n[读取异常] {exc}\n")
+            finally:
+                self._q.put(None)
+
+        self._reader_thread = threading.Thread(target=reader, daemon=True)
+        self._reader_thread.start()
+
+    def _poll(self):
+        try:
+            while True:
+                it = self._q.get_nowait()
+                if it is None:
+                    if self._proc is not None:
+                        self._append("\n[BlueKiri 已退出]\n")
+                    self._proc = None
+                    continue
+                self._append(it)
+        except queue.Empty:
+            pass
+        try:
+            self.after(80, self._poll)
+        except tk.TclError:
+            pass
+
+    def _send(self):
+        if self._proc is None or self._proc.poll() is not None:
+            messagebox.showinfo("BlueKiri 已退出", "文本工具进程已结束，可点“重新启动”。", parent=self)
+            return
+        line = self.entry.get()
+        self.entry.delete(0, "end")
+        try:
+            assert self._proc.stdin is not None
+            self._proc.stdin.write(line + "\n")
+            self._proc.stdin.flush()
+            self._append("\n> " + line + "\n")
+        except Exception as exc:
+            self._append(f"\n[发送失败] {exc}\n")
+            messagebox.showerror("发送失败", str(exc), parent=self)
+
+    def _restart(self):
+        self._kill_proc()
+        self._append("\n[重新启动 BlueKiri…]\n")
+        self._start()
+        self.entry.focus_set()
+
+    def _kill_proc(self):
+        if self._proc is not None and self._proc.poll() is None:
+            try:
+                self._proc.terminate()
+                try:
+                    self._proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    self._proc.kill()
+            except Exception:
+                pass
+        self._proc = None
+
+    def _on_close(self):
+        self._kill_proc()
+        try:
+            self.destroy()
+        except tk.TclError:
+            pass
 
 
 class KrkrXP3Manager:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("KrkrXP3 文件管理器")
-        self.root.geometry("1240x780")
-        self.root.minsize(980, 620)
+        self.root.title("KiriKiri 工坊 · XP3 文件管理器")
+        self.root.geometry("1280x820+16+12")
+        self.root.minsize(1100, 700)
 
         self.local_dir = DEFAULT_START
         self.local_map: dict[str, Path] = {}
@@ -421,23 +657,107 @@ class KrkrXP3Manager:
 
     # ------------------------------------------------------------------ style
     def _build_style(self):
+        # Playnite-inspired palette: deep ink, cyan accent, soft card borders.
+        self.colors = {
+            "bg": "#0b1019",
+            "side": "#080c14",
+            "panel": "#101827",
+            "card": "#111c2d",
+            "card2": "#16253a",
+            "field": "#0a1422",
+            "border": "#23364e",
+            "text": "#e8f0fa",
+            "muted": "#8195b0",
+            "accent": "#45d7ff",
+            "accent2": "#ffb454",
+            "good": "#7be8ac",
+            "sel": "#1c4664",
+            "hover": "#17283d",
+            "danger": "#ff6b7a",
+        }
+        C = self.colors
         self.style = ttk.Style(self.root)
         try:
-            self.style.theme_use("vista")
+            self.style.theme_use("clam")
         except tk.TclError:
             pass
+        self.root.configure(bg=C["bg"])
         try:
-            self.style.configure(".", font=("Microsoft YaHei UI", 9))
-            self.style.configure("Treeview", rowheight=25, font=("Microsoft YaHei UI", 9))
-            self.style.configure("Treeview.Heading", font=("Microsoft YaHei UI", 9, "bold"))
-            self.style.configure("Title.TLabel", font=("Microsoft YaHei UI", 10, "bold"))
-            self.style.configure("Hint.TLabel", foreground="#666666")
+            body_font = ("Microsoft YaHei UI", 9)
+            self.style.configure(".", font=body_font, background=C["bg"], foreground=C["text"],
+                                 bordercolor=C["border"], lightcolor=C["border"], darkcolor=C["border"])
+            self.style.configure("TFrame", background=C["bg"])
+            self.style.configure("TLabelframe", background=C["card"], bordercolor=C["border"])
+            self.style.configure("TLabelframe.Label", background=C["card"], foreground=C["muted"])
+            self.style.configure("Treeview", rowheight=28, font=body_font,
+                                 background=C["card"], fieldbackground=C["card"],
+                                 foreground=C["text"], borderwidth=0, relief="flat")
+            self.style.map("Treeview",
+                           background=[("selected", C["sel"])],
+                           foreground=[("selected", C["text"])])
+            self.style.configure("Treeview.Heading", font=("Microsoft YaHei UI", 9, "bold"),
+                                 background=C["panel"], foreground=C["muted"], relief="flat", padding=(6, 7))
+            self.style.map("Treeview.Heading", background=[("active", C["hover"])])
+            self.style.configure("Title.TLabel", font=("Microsoft YaHei UI", 17, "bold"),
+                                 foreground=C["text"], background=C["bg"])
+            self.style.configure("Hint.TLabel", foreground=C["muted"], background=C["bg"])
+            self.style.configure("Panel.TLabel", background=C["card"], foreground=C["text"])
+            self.style.configure("PanelMuted.TLabel", background=C["card"], foreground=C["muted"])
+            self.style.configure("PanelTitle.TLabel", background=C["card"], foreground=C["accent"],
+                                 font=("Microsoft YaHei UI", 10, "bold"))
+            self.style.configure("Tool.TButton", background=C["card2"], foreground=C["text"],
+                                 borderwidth=0, focusthickness=0, padding=(11, 6), font=body_font)
+            self.style.map("Tool.TButton",
+                           background=[("active", "#27465f"), ("pressed", "#1c354b"), ("disabled", "#0e1724")],
+                           foreground=[("disabled", "#44566d")])
+            self.style.configure("Accent.TButton", background=C["accent"], foreground="#06131e",
+                                 borderwidth=0, focusthickness=0, padding=(12, 6),
+                                 font=("Microsoft YaHei UI", 9, "bold"))
+            self.style.map("Accent.TButton",
+                           background=[("active", "#7fe8ff"), ("pressed", "#2bb6dd"), ("disabled", "#22424c")],
+                           foreground=[("disabled", "#4d6a74")])
+            self.style.configure("TEntry", fieldbackground=C["field"], foreground=C["text"],
+                                 insertcolor=C["text"], bordercolor=C["border"], padding=5)
+            self.style.map("TEntry", bordercolor=[("focus", C["accent"])])
+            self.style.configure("TCombobox", fieldbackground=C["field"], background=C["card2"],
+                                 foreground=C["text"], arrowcolor=C["muted"], padding=4)
+            self.style.map("TCombobox",
+                           fieldbackground=[("readonly", C["field"])],
+                           foreground=[("readonly", C["text"])],
+                           selectbackground=[("readonly", C["field"])],
+                           selectforeground=[("readonly", C["text"])])
+            self.style.configure("TCheckbutton", background=C["card"], foreground=C["text"])
+            self.style.map("TCheckbutton", background=[("active", C["card"])], foreground=[("active", C["text"])])
+            self.style.configure("Horizontal.TProgressbar", troughcolor=C["panel"], background=C["accent"],
+                                 bordercolor=C["border"], lightcolor=C["accent"], darkcolor=C["accent"])
+            self.style.configure("Vertical.TScrollbar", background=C["card2"], troughcolor=C["panel"],
+                                 bordercolor=C["panel"], arrowcolor=C["muted"])
+            self.style.configure("Horizontal.TScrollbar", background=C["card2"], troughcolor=C["panel"],
+                                 bordercolor=C["panel"], arrowcolor=C["muted"])
+            self.root.option_add("*TCombobox*Listbox.background", C["panel"])
+            self.root.option_add("*TCombobox*Listbox.foreground", C["text"])
+            self.root.option_add("*TCombobox*Listbox.selectBackground", C["sel"])
+            self.root.option_add("*TCombobox*Listbox.selectForeground", C["text"])
         except tk.TclError:
             pass
 
     def _build_menu(self):
-        menubar = tk.Menu(self.root)
-        fm = tk.Menu(menubar, tearoff=False)
+        C = self.colors
+
+        def menu():
+            return tk.Menu(
+                self.root, tearoff=False, bg=C["panel"], fg=C["text"],
+                activebackground=C["accent"], activeforeground="#06131e",
+                disabledforeground="#53657c", bd=0, relief="flat",
+                font=("Microsoft YaHei UI", 9),
+            )
+
+        menubar = tk.Menu(
+            self.root, tearoff=False, bg=C["side"], fg=C["text"],
+            activebackground=C["accent"], activeforeground="#06131e",
+            bd=0, relief="flat", font=("Microsoft YaHei UI", 9),
+        )
+        fm = menu()
         fm.add_command(label="打开 XP3 文件…", accelerator="Ctrl+O", command=self.choose_archive)
         fm.add_command(label="重新打包为 XP3…", command=self.open_repack_dialog)
         fm.add_command(label="GARbro 解包（选择加密方案）…", command=self.garbro_extract)
@@ -447,66 +767,140 @@ class KrkrXP3Manager:
         fm.add_command(label="退出", command=self._on_close)
         menubar.add_cascade(label="文件", menu=fm)
 
-        vm = tk.Menu(menubar, tearoff=False)
+        tm = menu()
+        tm.add_command(label="GARbro 方案库解包…", command=self.garbro_extract)
+        tm.add_command(label="BlueKiri 文本工具…", command=self.open_bluekiri_console)
+        menubar.add_cascade(label="工具", menu=tm)
+
+        vm = menu()
         vm.add_command(label="刷新本地目录", accelerator="F5", command=self.refresh_local)
         vm.add_command(label="展开归档全部", command=lambda: self._set_all_open(True))
         vm.add_command(label="折叠归档全部", command=lambda: self._set_all_open(False))
         vm.add_command(label="清空筛选", command=self.clear_filter)
         menubar.add_cascade(label="查看", menu=vm)
 
-        hm = tk.Menu(menubar, tearoff=False)
+        hm = menu()
         hm.add_command(label="打开使用说明", command=self.open_guide)
         hm.add_command(label="关于", command=self.show_about)
         menubar.add_cascade(label="帮助", menu=hm)
         self.root.config(menu=menubar)
 
     def _build_ui(self):
-        self.root.columnconfigure(0, weight=1)
-        self.root.rowconfigure(1, weight=1)
+        C = self.colors
+        self.root.columnconfigure(0, weight=0)
+        self.root.columnconfigure(1, weight=1)
+        self.root.rowconfigure(0, weight=1)
 
-        # top address bar
-        top = ttk.Frame(self.root, padding=(10, 8, 10, 2))
-        top.grid(row=0, column=0, sticky="ew")
-        ttk.Label(top, text="地址：").pack(side="left")
+        # ------------------------------------------------------------ sidebar
+        side = tk.Frame(self.root, bg=C["side"], width=214)
+        side.grid(row=0, column=0, sticky="nsew")
+        side.grid_propagate(False)
+
+        brand = tk.Frame(side, bg=C["side"])
+        brand.pack(fill="x", padx=18, pady=(22, 0))
+        tk.Label(brand, text="KIRIKIRI", font=("Segoe UI", 21, "bold"),
+                 fg=C["accent"], bg=C["side"]).pack(anchor="w")
+        tk.Label(brand, text="T O O L B O X   /   X P 3", font=("Segoe UI", 7, "bold"),
+                 fg=C["muted"], bg=C["side"]).pack(anchor="w", pady=(2, 0))
+        tk.Frame(side, bg=C["border"], height=1).pack(fill="x", padx=18, pady=18)
+
+        def nav(text, command, active=False):
+            bg = C["accent"] if active else C["side"]
+            fg = "#06131e" if active else C["text"]
+            b = tk.Button(
+                side, text=text, command=command, anchor="w", justify="left",
+                bg=bg, fg=fg, activebackground=C["hover"], activeforeground=C["accent"],
+                bd=0, relief="flat", highlightthickness=0, padx=14, pady=9,
+                font=("Microsoft YaHei UI", 10, "bold" if active else "normal"),
+                cursor="hand2",
+            )
+            b.pack(fill="x", padx=10, pady=2)
+            if not active:
+                b.bind("<Enter>", lambda _e, w=b: w.configure(bg=C["hover"]))
+                b.bind("<Leave>", lambda _e, w=b: w.configure(bg=C["side"]))
+            return b
+
+        tk.Label(side, text="工作台", bg=C["side"], fg=C["muted"],
+                 font=("Microsoft YaHei UI", 8)).pack(anchor="w", padx=20, pady=(0, 6))
+        nav("▸  XP3 文件管理", lambda: None, active=True)
+        nav("◇  GARbro 方案库", self.garbro_extract)
+        nav("▣  BlueKiri 文本工具", self.open_bluekiri_console)
+        nav("↻  刷新本地目录", self.refresh_local)
+        tk.Frame(side, bg=C["border"], height=1).pack(fill="x", padx=18, pady=18)
+        tk.Label(side, text="说明", bg=C["side"], fg=C["muted"],
+                 font=("Microsoft YaHei UI", 8)).pack(anchor="w", padx=20, pady=(0, 6))
+        nav("？ 工具使用说明", self.open_guide)
+        nav("ⓘ 关于 KiriKiri 工坊", self.show_about)
+        tk.Label(side, text="v2.0  ·  LOCAL ONLY", bg=C["side"], fg="#48596f",
+                 font=("Segoe UI", 7)).pack(side="bottom", anchor="w", padx=20, pady=14)
+
+        # ------------------------------------------------------------ content
+        content = tk.Frame(self.root, bg=C["bg"])
+        content.grid(row=0, column=1, sticky="nsew")
+        content.columnconfigure(0, weight=1)
+        content.rowconfigure(2, weight=1)
+
+        hero = tk.Frame(content, bg=C["bg"])
+        hero.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 2))
+        tk.Frame(hero, bg=C["accent"], width=4, height=38).pack(side="left", padx=(0, 10))
+        ttl = tk.Frame(hero, bg=C["bg"])
+        ttl.pack(side="left")
+        tk.Label(ttl, text="XP3 文件管理", font=("Microsoft YaHei UI", 20, "bold"),
+                 fg=C["text"], bg=C["bg"]).pack(anchor="w")
+        tk.Label(ttl, text="本地浏览  ·  归档索引  ·  解包 / 重打包  ·  GARbro 按类型解密",
+                 fg=C["muted"], bg=C["bg"], font=("Microsoft YaHei UI", 9)).pack(anchor="w")
+        tk.Label(hero, text="PLAYNITE-INSPIRED  /  OFFLINE", fg="#5c7a96", bg=C["bg"],
+                 font=("Segoe UI", 7, "bold")).pack(side="right", anchor="n", pady=(4, 0))
+
+        # address bar
+        top = tk.Frame(content, bg=C["card"], highlightthickness=1, highlightbackground=C["border"])
+        top.grid(row=1, column=0, sticky="ew", padx=18, pady=(6, 10))
+        tk.Label(top, text="地址", bg=C["card"], fg=C["accent"],
+                 font=("Microsoft YaHei UI", 9, "bold")).pack(side="left", padx=(12, 8), pady=8)
         self.path_entry = ttk.Entry(top, textvariable=self.path_var)
-        self.path_entry.pack(side="left", fill="x", expand=True, padx=(2, 6))
-        self.path_entry.bind("<Return>", lambda _e: self.navigate(self.path_var.get()))
-        ttk.Button(top, text="转到", command=lambda: self.navigate(self.path_var.get())).pack(side="left", padx=2)
-        ttk.Button(top, text="↑ 上一级", command=self.go_parent).pack(side="left", padx=2)
-        ttk.Button(top, text="主目录", command=lambda: self.navigate(Path.home())).pack(side="left", padx=2)
-        ttk.Button(top, text="刷新", command=self.refresh_local).pack(side="left", padx=2)
+        self.path_entry.pack(side="left", fill="x", expand=True, padx=(0, 8), pady=8)
+        self.path_entry.bind("<Return>", lambda _e: self._goto_path())
+        ttk.Button(top, text="转到", style="Accent.TButton",
+                   command=self._goto_path).pack(side="left", padx=(0, 5), pady=6)
+        ttk.Button(top, text="↑ 上一级", style="Tool.TButton",
+                   command=self.go_parent).pack(side="left", padx=(0, 5), pady=6)
+        ttk.Button(top, text="主目录", style="Tool.TButton",
+                   command=lambda: self.navigate(Path.home())).pack(side="left", padx=(0, 5), pady=6)
+        ttk.Button(top, text="刷新", style="Tool.TButton",
+                   command=self.refresh_local).pack(side="left", padx=(0, 10), pady=6)
 
         # main split
-        main = ttk.Panedwindow(self.root, orient=tk.HORIZONTAL)
-        main.grid(row=1, column=0, sticky="nsew", padx=10, pady=4)
+        main = ttk.Panedwindow(content, orient=tk.HORIZONTAL)
+        main.grid(row=2, column=0, sticky="nsew", padx=18, pady=(0, 10))
+        self._main_pane = main
 
-        # ---------------- left: local files
-        left = ttk.Labelframe(main, text=" 本地文件 ")
+        # ------------------------------------------ left: local file card
+        left = tk.Frame(main, bg=C["card"], highlightthickness=1, highlightbackground=C["border"])
         main.add(left, weight=1)
-
-        lhead = ttk.Frame(left, padding=(6, 4, 6, 0))
-        lhead.pack(fill="x")
-        ttk.Label(lhead, textvariable=self.local_title_var, style="Hint.TLabel").pack(side="left")
-
-        ltf = ttk.Frame(left)
-        ltf.pack(fill="both", expand=True, padx=6, pady=(2, 4))
+        lhead = tk.Frame(left, bg=C["card"])
+        lhead.pack(fill="x", padx=12, pady=(10, 0))
+        tk.Label(lhead, text="本地文件", bg=C["card"], fg=C["text"],
+                 font=("Microsoft YaHei UI", 11, "bold")).pack(side="left")
+        tk.Label(lhead, text="LOCAL", bg=C["card"], fg=C["accent"],
+                 font=("Segoe UI", 7, "bold")).pack(side="left", padx=(8, 0))
+        tk.Label(left, textvariable=self.local_title_var, bg=C["card"], fg=C["muted"],
+                 anchor="w", font=("Consolas", 8)).pack(fill="x", padx=12, pady=(2, 4))
+        ltf = tk.Frame(left, bg=C["card"])
+        ltf.pack(fill="both", expand=True, padx=10, pady=(2, 4))
         ltf.rowconfigure(0, weight=1)
         ltf.columnconfigure(0, weight=1)
         self.local_tree = ttk.Treeview(
-            ltf,
-            columns=("size", "kind", "mtime"),
-            show="tree headings",
-            selectmode="browse",
-            height=14,
+            ltf, columns=("size", "kind", "mtime"), show="tree headings",
+            selectmode="browse", height=14,
         )
         self.local_tree.heading("#0", text="名称")
         self.local_tree.heading("size", text="大小")
         self.local_tree.heading("kind", text="类型")
         self.local_tree.heading("mtime", text="修改时间")
-        self.local_tree.column("#0", width=200, stretch=True)
-        self.local_tree.column("size", width=68, anchor="e", stretch=False)
-        self.local_tree.column("kind", width=72, stretch=False)
-        self.local_tree.column("mtime", width=112, stretch=False)
+        self.local_tree.column("#0", width=150, stretch=True)
+        self.local_tree.column("size", width=54, anchor="e", stretch=False)
+        self.local_tree.column("kind", width=64, stretch=False)
+        self.local_tree.column("mtime", width=110, stretch=False)
         lys = ttk.Scrollbar(ltf, orient="vertical", command=self.local_tree.yview)
         self.local_tree.configure(yscrollcommand=lys.set)
         self.local_tree.grid(row=0, column=0, sticky="nsew")
@@ -514,55 +908,61 @@ class KrkrXP3Manager:
         self.local_tree.bind("<Double-1>", self._on_local_double)
         self.local_tree.bind("<Return>", self._on_local_enter)
 
-        lbtns = ttk.Frame(left, padding=(6, 0, 6, 6))
-        lbtns.pack(fill="x")
-        b = ttk.Button(lbtns, text="打开为 XP3", command=self.open_selected_as_archive)
+        lbtns = tk.Frame(left, bg=C["card"])
+        lbtns.pack(fill="x", padx=10, pady=(2, 10))
+        b = ttk.Button(lbtns, text="打开为 XP3", style="Accent.TButton",
+                       command=self.open_selected_as_archive)
         b.pack(side="left")
-        b = ttk.Button(lbtns, text="打包此文件夹…", command=lambda: self.open_repack_dialog(self.local_dir))
+        b = ttk.Button(lbtns, text="打包此文件夹…", style="Tool.TButton",
+                       command=lambda: self.open_repack_dialog(self.local_dir))
         b.pack(side="left", padx=(6, 0))
-        self._action_buttons.extend([b])
+        self._action_buttons.append(b)
         self.btn_pack_this = b
-        ttk.Button(lbtns, text="选择 XP3…", command=self.choose_archive).pack(side="right")
+        ttk.Button(lbtns, text="选择 XP3…", style="Tool.TButton",
+                   command=self.choose_archive).pack(side="right")
 
-        # ---------------- right: archive
-        right = ttk.Labelframe(main, text=" XP3 归档 ")
+        # ------------------------------------------ right: archive card
+        right = tk.Frame(main, bg=C["card"], highlightthickness=1, highlightbackground=C["border"])
         main.add(right, weight=2)
-
-        rhead = ttk.Frame(right, padding=(6, 4, 6, 0))
-        rhead.pack(fill="x")
-        ttk.Label(rhead, textvariable=self.archive_title_var, style="Title.TLabel").pack(side="left", fill="x", expand=True)
-        self.archive_meta_label = ttk.Label(rhead, textvariable=self.archive_meta_var, style="Hint.TLabel")
+        rhead = tk.Frame(right, bg=C["card"])
+        rhead.pack(fill="x", padx=12, pady=(10, 0))
+        tk.Label(rhead, text="XP3 归档", bg=C["card"], fg=C["text"],
+                 font=("Microsoft YaHei UI", 11, "bold")).pack(side="left")
+        tk.Label(rhead, text="ARCHIVE", bg=C["card"], fg=C["accent"],
+                 font=("Segoe UI", 7, "bold")).pack(side="left", padx=(8, 0))
+        self.archive_meta_label = tk.Label(rhead, textvariable=self.archive_meta_var,
+                                           bg=C["card"], fg=C["muted"],
+                                           font=("Microsoft YaHei UI", 8))
         self.archive_meta_label.pack(side="right")
+        tk.Label(right, textvariable=self.archive_title_var, bg=C["card"], fg=C["muted"],
+                 anchor="w", font=("Consolas", 8)).pack(fill="x", padx=12, pady=(2, 4))
 
-        frow = ttk.Frame(right, padding=(6, 4, 6, 2))
-        frow.pack(fill="x")
-        ttk.Label(frow, text="筛选文件名：").pack(side="left")
+        frow = tk.Frame(right, bg=C["card"])
+        frow.pack(fill="x", padx=10, pady=(2, 2))
+        tk.Label(frow, text="筛选文件名", bg=C["card"], fg=C["muted"]).pack(side="left", padx=(0, 6))
         fe = ttk.Entry(frow, textvariable=self.filter_var)
-        fe.pack(side="left", fill="x", expand=True, padx=(2, 4))
+        fe.pack(side="left", fill="x", expand=True, padx=(0, 5))
         fe.bind("<Return>", lambda _e: self.apply_filter())
-        ttk.Button(frow, text="筛选", command=self.apply_filter).pack(side="left")
-        ttk.Button(frow, text="清除", command=self.clear_filter).pack(side="left", padx=(4, 0))
+        ttk.Button(frow, text="筛选", style="Tool.TButton", command=self.apply_filter).pack(side="left")
+        ttk.Button(frow, text="清除", style="Tool.TButton", command=self.clear_filter).pack(side="left", padx=(4, 0))
 
-        rtf = ttk.Frame(right)
-        rtf.pack(fill="both", expand=True, padx=6, pady=(2, 4))
+        rtf = tk.Frame(right, bg=C["card"])
+        rtf.pack(fill="both", expand=True, padx=10, pady=(2, 4))
         rtf.rowconfigure(0, weight=1)
         rtf.columnconfigure(0, weight=1)
         self.archive_tree = ttk.Treeview(
-            rtf,
-            columns=("size", "packed", "encrypted", "mtime"),
-            show="tree headings",
-            selectmode="extended",
-            height=14,
+            rtf, columns=("size", "packed", "encrypted", "mtime"), show="tree headings",
+            selectmode="extended", height=14,
         )
         self.archive_tree.heading("#0", text="归档内文件")
         self.archive_tree.heading("size", text="原始大小")
         self.archive_tree.heading("packed", text="压缩后")
         self.archive_tree.heading("encrypted", text="加密")
         self.archive_tree.heading("mtime", text="时间")
-        self.archive_tree.column("#0", width=250, stretch=True)
-        self.archive_tree.column("size", width=70, anchor="e", stretch=False)
-        self.archive_tree.column("packed", width=70, anchor="e", stretch=False)
-        self.archive_tree.column("encrypted", width=36, anchor="center", stretch=False)
+        self.archive_tree.column("#0", width=270, stretch=True)
+        self.archive_tree.column("size", width=74, anchor="e", stretch=False)
+        self.archive_tree.column("packed", width=74, anchor="e", stretch=False)
+        self.archive_tree.column("encrypted", width=38, anchor="center", stretch=False)
         self.archive_tree.column("mtime", width=104, stretch=False)
         rys = ttk.Scrollbar(rtf, orient="vertical", command=self.archive_tree.yview)
         rxs = ttk.Scrollbar(rtf, orient="horizontal", command=self.archive_tree.xview)
@@ -573,48 +973,74 @@ class KrkrXP3Manager:
         self.archive_tree.bind("<Double-1>", self._on_archive_double)
         self.archive_tree.bind("<Return>", self._on_archive_enter)
 
-        opts = ttk.Frame(right, padding=(6, 0, 6, 2))
-        opts.pack(fill="x")
-        ttk.Label(opts, text="加密方式（解包/打包共用）：").pack(side="left")
+        opts = tk.Frame(right, bg=C["card"])
+        opts.pack(fill="x", padx=10, pady=(0, 2))
+        tk.Label(opts, text="加密方式（解包 / 打包共用）", bg=C["card"], fg=C["muted"]).pack(side="left")
         self.enc_combo = ttk.Combobox(
             opts, textvariable=self.enc_var, values=xp3.ENCRYPTION_TYPES,
-            state="readonly", width=20,
+            state="readonly", width=19,
         )
-        self.enc_combo.pack(side="left", padx=(2, 10))
-        ttk.Checkbutton(opts, text="解包时 descramble 文本", variable=self.descramble_var).pack(side="left")
+        self.enc_combo.pack(side="left", padx=(6, 10))
+        ttk.Checkbutton(opts, text="解包时 descramble 文本",
+                        variable=self.descramble_var).pack(side="left")
 
-        rbtns = ttk.Frame(right, padding=(6, 2, 6, 6))
-        rbtns.pack(fill="x")
-        for text, cmd in (
-            ("预览", self.preview_selected),
-            ("解包选中…", self.extract_selected),
-            ("解包全部…", self.extract_all),
-            ("GARbro 解包…", self.garbro_extract),
-            ("导出清单…", self.export_csv),
+        rbtns = tk.Frame(right, bg=C["card"])
+        rbtns.pack(fill="x", padx=10, pady=(2, 10))
+        for text, cmd, st in (
+            ("预览", self.preview_selected, "Tool.TButton"),
+            ("解包选中…", self.extract_selected, "Tool.TButton"),
+            ("解包全部…", self.extract_all, "Tool.TButton"),
+            ("GARbro 解包…", self.garbro_extract, "Accent.TButton"),
+            ("导出清单…", self.export_csv, "Tool.TButton"),
         ):
-            b = ttk.Button(rbtns, text=text, command=cmd)
+            b = ttk.Button(rbtns, text=text, command=cmd, style=st)
             b.pack(side="left", padx=(0, 5))
             self._action_buttons.append(b)
 
-        # bottom: status, progress, log
-        bottom = ttk.Frame(self.root)
-        bottom.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 6))
-        self.progress = ttk.Progressbar(bottom, length=260, mode="determinate")
+        # bottom status + progress
+        bottom = tk.Frame(content, bg=C["bg"])
+        bottom.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 4))
+        tk.Label(bottom, text="STATUS", bg=C["bg"], fg=C["accent"],
+                 font=("Segoe UI", 7, "bold")).pack(side="left", padx=(0, 8))
+        tk.Label(bottom, textvariable=self.status_var, anchor="w", bg=C["bg"],
+                 fg=C["text"], font=("Microsoft YaHei UI", 9)).pack(side="left", fill="x", expand=True)
+        self.progress = ttk.Progressbar(bottom, length=250, mode="determinate")
         self.progress.pack(side="right", padx=(8, 0))
-        ttk.Label(bottom, textvariable=self.status_var, anchor="w").pack(side="left", fill="x", expand=True)
 
-        logf = ttk.Labelframe(self.root, text=" 运行日志 ")
-        logf.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 8))
-        lsf = ttk.Frame(logf)
-        lsf.pack(fill="x")
+        # log card
+        logf = tk.Frame(content, bg=C["card"], highlightthickness=1, highlightbackground=C["border"])
+        logf.grid(row=4, column=0, sticky="ew", padx=18, pady=(0, 14))
+        lh = tk.Frame(logf, bg=C["card"])
+        lh.pack(fill="x", padx=10, pady=(7, 3))
+        tk.Label(lh, text="运行日志", bg=C["card"], fg=C["text"],
+                 font=("Microsoft YaHei UI", 9, "bold")).pack(side="left")
+        tk.Label(lh, text="LOG", bg=C["card"], fg=C["accent"],
+                 font=("Segoe UI", 7, "bold")).pack(side="left", padx=(8, 0))
+        lsf = tk.Frame(logf, bg=C["card"])
+        lsf.pack(fill="x", padx=10, pady=(0, 8))
         self.log_text = tk.Text(
-            lsf, height=6, wrap="none", font=("Consolas", 9),
-            state="disabled", background="#fbfbfb", borderwidth=0,
+            lsf, height=5, wrap="none", font=("Consolas", 9),
+            state="disabled", background="#0a1320", foreground="#c4d4e6",
+            insertbackground=C["text"], selectbackground=C["sel"], relief="flat", bd=0,
         )
         lsb = ttk.Scrollbar(lsf, orient="vertical", command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=lsb.set)
         lsb.pack(side="right", fill="y")
         self.log_text.pack(side="left", fill="both", expand=True)
+
+        self.root.after(250, self._place_sash)
+
+    def _place_sash(self, attempt: int = 0):
+        # ttk.Panedwindow can silently ignore sashpos() before its first map.
+        # Retry a few times until the pane has a real width.
+        try:
+            if self._main_pane.winfo_width() > 900:
+                self._main_pane.sashpos(0, 418)
+                return
+        except tk.TclError:
+            pass
+        if attempt < 8:
+            self.root.after(200, lambda: self._place_sash(attempt + 1))
 
     def _bind_shortcuts(self):
         self.root.bind("<Control-o>", lambda _e: self.choose_archive())
@@ -625,7 +1051,25 @@ class KrkrXP3Manager:
     def refresh_local(self):
         self.navigate(self.local_dir)
 
-    def navigate(self, path):
+    def _goto_path(self):
+        """Address-bar action: a directory goes to the browser, a file opens."""
+        try:
+            p = Path(str(self.path_var.get()).strip().strip('"')).expanduser()
+            if not p.is_absolute():
+                p = self.local_dir / p
+            p = p.resolve()
+        except OSError as exc:
+            messagebox.showerror("路径错误", str(exc))
+            return
+        if p.is_file():
+            if p.suffix.lower() == ".xp3":
+                self.open_archive(p)
+            else:
+                self.navigate(p.parent, select=p)
+            return
+        self.navigate(p)
+
+    def navigate(self, path, select: Path | None = None):
         if self._busy:
             self._set_status("当前有任务正在运行，请稍候再切换目录。")
             return
@@ -660,6 +1104,13 @@ class KrkrXP3Manager:
                 continue
             rows.append((de, st, isdir))
         rows.sort(key=lambda x: (not x[2], x[0].name.casefold()))
+        select_key = None
+        if select is not None:
+            try:
+                select_key = os.path.normcase(str(Path(select).expanduser().resolve()))
+            except OSError:
+                select_key = None
+        selected_iid = ""
         for i, (de, st, isdir) in enumerate(rows):
             iid = f"L{i}"
             path_obj = Path(de.path)
@@ -671,6 +1122,12 @@ class KrkrXP3Manager:
                 "", "end", iid=iid, text=safe_tree_text(name),
                 values=(size, kind, friendly_time(st.st_mtime)),
             )
+            if select_key is not None and os.path.normcase(str(path_obj)) == select_key:
+                selected_iid = iid
+        if selected_iid:
+            self.local_tree.selection_set(selected_iid)
+            self.local_tree.focus(selected_iid)
+            self.local_tree.see(selected_iid)
         if not rows:
             self._set_status(f"空文件夹：{p}")
         else:
@@ -757,10 +1214,16 @@ class KrkrXP3Manager:
             bits.append(f"加密 {self.encrypted_count}")
         self.archive_meta_var.set(" · ".join(bits))
         self._log(f"已打开 {p}：{len(entries)} 个索引条目（显示 {len(safe)} 个）。")
+        # Keep both panes on the same place: point the local browser at the
+        # archive's folder and select the archive file it came from.
+        try:
+            self.navigate(p.parent, select=p)
+        except Exception:
+            self._set_status("归档已打开，但左侧目录同步失败。")
         if self.encrypted_count:
             self._set_status(
-                f"此归档含 {self.encrypted_count} 个加密条目：KrkrXP3 原生方案请选“加密方式”，"
-                "游戏专用方案请用“GARbro 解包…”。"
+                f"此归档含 {self.encrypted_count} 个加密条目：KrkrXP3 选“加密方式”，"
+                "游戏专用方案用“GARbro 解包…”。"
             )
         else:
             self._set_status(f"已打开 {p.name}（{len(safe)} 个条目）。")
@@ -1057,10 +1520,9 @@ class KrkrXP3Manager:
     def _garbro_ready(self) -> bool:
         if not GARBRO_BRIDGE.is_file():
             messagebox.showerror(
-                "缺少 GARbro 桥接程序",
-                f"找不到 garbro_bridge.exe：\n{GARBRO_BRIDGE}\n\n"
-                "请确认 tools\\garbro-bridge\\garbro_bridge.exe 存在，"
-                "或设置环境变量 GARBRO_BRIDGE。",
+                "GARbro 引擎组件缺失",
+                f"找不到内置组件 garbro_bridge.exe：\n{GARBRO_BRIDGE}\n\n"
+                "工具一般无需手动配置；如果移动过目录，请重新解压完整工具包。",
             )
             return False
         for name in ("GameRes.dll", "ArcFormats.dll"):
@@ -1068,7 +1530,7 @@ class KrkrXP3Manager:
                 messagebox.showerror(
                     "缺少 GARbro 引擎",
                     f"找不到 {GARBRO_DIR / name}\n\n"
-                    "请确认 GARbro 位于 tools\\GARbro，或设置环境变量 GARBRO_DIR。",
+                    "请确认 GARbro 子目录完整；如移动过目录，请重新解压完整工具包。",
                 )
                 return False
         if not (GARBRO_DIR / "GameData" / "Formats.dat").is_file():
@@ -1106,6 +1568,123 @@ class KrkrXP3Manager:
             self._log(f"GARbro 方案读取失败：{exc}")
             return None
 
+    def _auto_probe_scheme(self, candidates: list[str]) -> str | None:
+        """Let the GARbro bridge try several schemes and score their output.
+
+        It reads a handful of small entries per candidate and looks for known
+        image/audio/font magics and text-like payloads.  The original archive
+        is never written to.
+        """
+        if not self.archive_path or not candidates:
+            return None
+        if not self._garbro_ready():
+            return None
+        fd, tmp = tempfile.mkstemp(prefix="krkrxp3_cand_", suffix=".txt")
+        os.close(fd)
+        cand_file = Path(tmp)
+        try:
+            cand_file.write_text("\n".join(candidates), encoding="utf-8")
+        except OSError as exc:
+            messagebox.showerror("无法创建候选清单", str(exc))
+            return None
+
+        total = len(candidates)
+        best_score = 0
+        best_scheme: str | None = None
+        self._set_busy(True)
+        self.progress.configure(mode="determinate", maximum=max(1, total), value=0)
+        self._set_status(f"正在自动尝试 GARbro 方案… 0 / {total}")
+        self._log(f"GARbro 自动尝试：{total} 条候选（只读探测，不修改原归档）。")
+        try:
+            args = [
+                str(GARBRO_BRIDGE), "--engine", str(GARBRO_DIR),
+                "attempt", str(self.archive_path), str(cand_file),
+            ]
+            proc = subprocess.Popen(
+                args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace",
+                bufsize=1, creationflags=NO_WINDOW,
+            )
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                line = raw.rstrip("\r\n")
+                if not line:
+                    continue
+                parts = line.split("\t")
+                tag = parts[0]
+                if tag == "ATTEMPT_START":
+                    continue
+                if tag == "PROBE" and len(parts) >= 5:
+                    try:
+                        idx = int(parts[1])
+                        score = int(parts[2])
+                    except ValueError:
+                        self._append_log(line)
+                        continue
+                    try:
+                        name = base64.b64decode(parts[4]).decode("utf-8", "replace")
+                    except Exception:
+                        name = parts[4]
+                    self.progress.configure(value=min(idx + 1, total))
+                    if score > 0 or (idx + 1) % 10 == 0:
+                        self._set_status(
+                            f"GARbro 自动尝试… {idx + 1}/{total} · {name} · 评分 {score:+d}"
+                        )
+                    if score > 0 or idx < 8 or (idx + 1) % 20 == 0:
+                        detail = f" · {parts[5]}" if len(parts) > 5 else ""
+                        self._append_log(f"  [{idx + 1}/{total}] 评分 {score:+d} · {name}{detail}")
+                    try:
+                        self.root.update_idletasks()
+                    except tk.TclError:
+                        pass
+                elif tag == "STOPPED":
+                    self._log(
+                        f"自动尝试提前停止：第 {parts[1] if len(parts) > 1 else '?'} / {total} 条命中。"
+                    )
+                elif tag == "BEST" and len(parts) >= 2:
+                    try:
+                        best_score = int(parts[1])
+                    except ValueError:
+                        best_score = 0
+                    if best_score > 0 and len(parts) >= 3:
+                        try:
+                            best_scheme = base64.b64decode(parts[2]).decode("utf-8", "replace")
+                        except Exception:
+                            best_scheme = parts[2] or None
+                elif tag == "DONE":
+                    self._log("自动尝试完成：" + (" / ".join(parts[1:]) if len(parts) > 1 else line))
+                elif tag == "ERROR":
+                    self._append_log("  GARbro: " + (parts[2] if len(parts) > 2 else line))
+                else:
+                    self._append_log(line)
+            rc = proc.wait()
+            if best_score > 0 and best_scheme:
+                self._log(f"自动探测命中方案：{best_scheme}（评分 {best_score}）。")
+                self._set_status(f"自动探测命中：{best_scheme}")
+                return best_scheme
+            self._log(f"自动尝试未找到可读方案（退出码 {rc}）。")
+            messagebox.showwarning(
+                "自动尝试未命中",
+                f"试了 {total} 条候选，没有找到一个能解出可读内容的方案。\n\n"
+                "可以在方案库里改选其他加密类型后重试。",
+            )
+            self._set_status("GARbro 自动尝试未命中")
+            return None
+        except Exception as exc:
+            self._log(f"GARbro 自动尝试失败：{exc}")
+            messagebox.showerror("GARbro 自动尝试失败", str(exc))
+            return None
+        finally:
+            try:
+                cand_file.unlink()
+            except OSError:
+                pass
+            self._set_busy(False)
+            try:
+                self.progress.configure(mode="determinate", value=0)
+            except tk.TclError:
+                pass
+
     def garbro_extract(self):
         """List/decrypt/extract an XP3 with one of GARbro's many XP3 schemes."""
         if self._busy:
@@ -1120,7 +1699,14 @@ class KrkrXP3Manager:
             return
         dlg = GarSchemeDialog(self, rows)
         self.root.wait_window(dlg)
+        auto_candidates = dlg.auto_candidates
         scheme = dlg.result
+        if auto_candidates is not None:
+            if not auto_candidates:
+                return
+            scheme = self._auto_probe_scheme(auto_candidates)
+            if not scheme:
+                return
         if not scheme:
             return
         if not self.archive_path:
@@ -1373,14 +1959,33 @@ class KrkrXP3Manager:
                 pass
         messagebox.showinfo("使用说明", f"没有找到说明文件：\n{guide}")
 
+    def open_bluekiri_console(self):
+        """Open the embedded BlueKiri text-tool terminal (non-modal)."""
+        win = getattr(self, "_bluekiri_window", None)
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.deiconify()
+                    win.lift()
+                    win.entry.focus_set()
+                    return
+            except tk.TclError:
+                pass
+        try:
+            self._bluekiri_window = BlueKiriConsole(self)
+        except Exception as exc:
+            messagebox.showerror("BlueKiri 文本工具", f"无法打开文本工具窗口：\n{exc}")
+
     def show_about(self):
         messagebox.showinfo(
-            "关于 KrkrXP3 文件管理器",
-            "KrkrXP3 文件管理器 1.0\n\n"
-            "本地文件浏览 + XP3 归档浏览 / 预览 / 解包 / 重新打包。\n"
+            "关于 KiriKiri 工坊",
+            "KiriKiri 工坊 · XP3 文件管理器 2.0\n\n"
+            "Playnite 风格本地 XP3 工作台：\n"
+            "• KrkrXP3：索引浏览 / 快速解包 / 重打包\n"
+            "• GARbro：951 条 XP3 方案、53 种算法，可按类型检索并自动探测\n"
+            "• BlueKiri：文本拆分 / 读取 / 回填（内嵌文本工具窗口）\n\n"
             "XP3 索引解析：xp3_format.py（按 krkrxp3 的 Go 实现移植）\n"
-            "后端：DarlingGoose/krkrxp3\n"
-            "GARbro 解包：garbro-bridge + GARbro-Mod 1.0.2.3（951 条 XP3 方案 / 53 种算法）\n\n"
+            "后端：DarlingGoose/krkrxp3 · GARbro-Mod 1.0.2.3 · BlueKiri 0.6\n\n"
             "本工具不会自动修改游戏目录；解包和打包都写入你选择的路径。",
         )
 

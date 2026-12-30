@@ -8,6 +8,7 @@
 //   garbro_bridge.exe suggest <archive.xp3>
 //   garbro_bridge.exe list <archive.xp3> <scheme>
 //   garbro_bridge.exe extract <archive.xp3> <outdir> <scheme> [entries-file]
+//   garbro_bridge.exe attempt <archive.xp3> <candidates-file>
 //
 // <scheme> 是 GARbro 的“游戏标题”（如 Koi ga Saku Koro Sakura Doki）。
 // 找不到 GARbro 时，用 --engine <GARbro 目录> 或环境变量 GARBRO_DIR 指定。
@@ -18,6 +19,8 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using Xp3Entry = GameRes.Formats.KiriKiri.Xp3Entry;
+using ArcFile = GameRes.ArcFile;
 
 namespace GarbroBridge
 {
@@ -26,6 +29,8 @@ namespace GarbroBridge
         private static string EngineDir = "";
         private static string RequestedScheme = "";
         private static string HandlerScheme = "";
+        private static bool _handlerInstalled;
+        private static bool _gameDataLoaded;
 
         private static int Main(string[] args)
         {
@@ -64,6 +69,7 @@ namespace GarbroBridge
             Console.WriteLine("garbro_bridge.exe suggest <archive>");
             Console.WriteLine("garbro_bridge.exe list <archive> <scheme>");
             Console.WriteLine("garbro_bridge.exe extract <archive> <outdir> <scheme> [entries-file]");
+            Console.WriteLine("garbro_bridge.exe attempt <archive> <candidates-file>  自动尝试候选方案（每行一个）");
             Console.WriteLine("可选：--engine <GARbro 目录>，或环境变量 GARBRO_DIR");
         }
 
@@ -154,22 +160,28 @@ namespace GarbroBridge
                 if (a.Count < 4) { Usage(); return 2; }
                 return Extract(a[1], a[2], a[3], a.Count > 4 ? a[4] : null);
             }
+            if (cmd == "attempt")
+            {
+                if (a.Count < 3) { Usage(); return 2; }
+                return Attempt(a[1], a[2]);
+            }
             Usage();
             return 2;
         }
 
         private static void LoadGameData()
         {
+            if (_gameDataLoaded) return;
             using (var s = File.OpenRead(Path.Combine(EngineDir, "GameData", "Formats.dat")))
             {
                 GameRes.FormatCatalog.Instance.DeserializeScheme(s);
             }
+            _gameDataLoaded = true;
         }
 
         private static int ListSchemes()
         {
-            using (var s = File.OpenRead(Path.Combine(EngineDir, "GameData", "Formats.dat")))
-                GameRes.FormatCatalog.Instance.DeserializeScheme(s);
+            LoadGameData();
             var known = GameRes.Formats.KiriKiri.Xp3Opener.KnownSchemes;
             var noCrypt = GameRes.Formats.KiriKiri.Xp3Opener.NoCryptTitles;
             var rows = new List<KeyValuePair<string, string>>();
@@ -195,8 +207,7 @@ namespace GarbroBridge
 
         private static int Suggest(string archive)
         {
-            using (var s = File.OpenRead(Path.Combine(EngineDir, "GameData", "Formats.dat")))
-                GameRes.FormatCatalog.Instance.DeserializeScheme(s);
+            LoadGameData();
             string full = Path.GetFullPath(archive);
             string title = GameRes.FormatCatalog.Instance.LookupGame(full);
             if (string.IsNullOrEmpty(title))
@@ -233,12 +244,258 @@ namespace GarbroBridge
             var noCrypt = GameRes.Formats.KiriKiri.Xp3Opener.NoCryptTitles;
             if (RequestedScheme.Length > 0 && !known.ContainsKey(RequestedScheme) && !noCrypt.Contains(RequestedScheme))
                 throw new ArgumentException("未知的 GARbro 加密方案: " + RequestedScheme);
-            GameRes.FormatCatalog.Instance.ParametersRequest += OnParametersRequest;
+            if (!_handlerInstalled)
+            {
+                GameRes.FormatCatalog.Instance.ParametersRequest += OnParametersRequest;
+                _handlerInstalled = true;
+            }
             if (!File.Exists(archive)) throw new FileNotFoundException("找不到归档", archive);
             GameRes.VFS.ChDir(archive);
             var fs = GameRes.VFS.Top as GameRes.ArchiveFileSystem;
             if (fs == null || fs.Source == null) throw new InvalidDataException("GARbro 未能识别这个归档");
             return fs.Source;
+        }
+
+        // Close the archive opened by OpenArchive and drop GARbro's last-visited
+        // archive cache so the next candidate is parsed with a different cipher.
+        private static void ResetVfs()
+        {
+            try
+            {
+                for (int i = 0; i < 32 && GameRes.VFS.Count > 1; i++)
+                    GameRes.VFS.ChDir("..");
+                GameRes.VFS.Flush();
+            }
+            catch { }
+        }
+
+        // ---- auto probe -------------------------------------------------
+        // These helpers only read a few small members.  A wrong cipher either
+        // throws while reading, produces nonsense, or fails the magic-number /
+        // text plausibility check below.  A scheme that reads several known
+        // file types cleanly is a very strong candidate.
+        private static readonly string[] TextExts = {
+            "txt", "ks", "tjs", "json", "csv", "xml", "ini", "cfg", "conf",
+            "md", "log", "yaml", "yml", "html", "htm", "asd", "rpy"
+        };
+        private static readonly HashSet<string> TextExtSet = new HashSet<string>(TextExts, StringComparer.OrdinalIgnoreCase);
+        private static readonly HashSet<string> ImageExtSet = new HashSet<string>(
+            new[] { "png", "jpg", "jpeg", "bmp", "gif", "webp", "tga", "dds", "psd", "ico" }, StringComparer.OrdinalIgnoreCase);
+        private static readonly HashSet<string> AudioExtSet = new HashSet<string>(
+            new[] { "ogg", "wav", "mp3", "flac", "opus", "m4a", "avi", "mp4", "mkv", "webm" }, StringComparer.OrdinalIgnoreCase);
+        private static readonly HashSet<string> FontExtSet = new HashSet<string>(
+            new[] { "ttf", "otf", "ttc" }, StringComparer.OrdinalIgnoreCase);
+
+        private static string ExtOf(string name)
+        {
+            string p = NormPath(name);
+            int slash = p.LastIndexOf('/');
+            if (slash >= 0) p = p.Substring(slash + 1);
+            int dot = p.LastIndexOf('.');
+            if (dot < 0 || dot == p.Length - 1) return "";
+            return p.Substring(dot + 1).ToLowerInvariant();
+        }
+
+        private static bool StartsWith(byte[] data, params byte[] sig)
+        {
+            if (data.Length < sig.Length) return false;
+            for (int i = 0; i < sig.Length; i++) if (data[i] != sig[i]) return false;
+            return true;
+        }
+
+        private static bool AsciiAt(byte[] data, int offset, string text)
+        {
+            if (data.Length < offset + text.Length) return false;
+            for (int i = 0; i < text.Length; i++)
+                if (data[offset + i] != (byte)text[i]) return false;
+            return true;
+        }
+
+        // Returns +1 for passed magic, -1 for bad magic, 0 unknown/not applicable.
+        private static int MagicVerdict(byte[] data, string ext)
+        {
+            switch (ext)
+            {
+                case "png": return StartsWith(data, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) ? 1 : -1;
+                case "jpg": case "jpeg": return StartsWith(data, 0xff, 0xd8, 0xff) ? 1 : -1;
+                case "bmp": return StartsWith(data, 0x42, 0x4d) ? 1 : -1;
+                case "gif": return (AsciiAt(data, 0, "GIF87a") || AsciiAt(data, 0, "GIF89a")) ? 1 : -1;
+                case "webp": return (AsciiAt(data, 0, "RIFF") && AsciiAt(data, 8, "WEBP")) ? 1 : -1;
+                case "wav": return (AsciiAt(data, 0, "RIFF") && AsciiAt(data, 8, "WAVE")) ? 1 : -1;
+                case "avi": return (AsciiAt(data, 0, "RIFF") && AsciiAt(data, 8, "AVI ")) ? 1 : -1;
+                case "ogg": case "opus": return AsciiAt(data, 0, "OggS") ? 1 : -1;
+                case "flac": return AsciiAt(data, 0, "fLaC") ? 1 : -1;
+                case "mp3": return (AsciiAt(data, 0, "ID3") || (data.Length >= 2 && data[0] == 0xff && (data[1] & 0xe0) == 0xe0)) ? 1 : -1;
+                case "mp4": case "m4a": case "mkv": case "webm": case "mov":
+                    return (data.Length >= 12 && AsciiAt(data, 4, "ftyp")) ? 1 : -1;
+                case "zip": return StartsWith(data, 0x50, 0x4b, 0x03, 0x04) ? 1 : -1;
+                case "psd": return StartsWith(data, 0x38, 0x42, 0x50, 0x53) ? 1 : -1;
+                case "dds": return AsciiAt(data, 0, "DDS ") ? 1 : -1;
+                case "ico": return StartsWith(data, 0x00, 0x00, 0x01, 0x00) ? 1 : -1;
+                case "ttf": return (StartsWith(data, 0x00, 0x01, 0x00, 0x00) || AsciiAt(data, 0, "OTTO") || AsciiAt(data, 0, "true")) ? 1 : -1;
+                case "otf": case "ttc": return (AsciiAt(data, 0, "OTTO") || AsciiAt(data, 0, "ttcf")) ? 1 : -1;
+                default: return 0;
+            }
+        }
+
+        private static int CountControls(string s)
+        {
+            int n = 0;
+            foreach (char c in s)
+                if (c < 0x20 && c != '\r' && c != '\n' && c != '\t') n++;
+            return n;
+        }
+
+        private static bool LooksText(byte[] data, int n)
+        {
+            if (n < 8) return false;
+            if (n >= 3 && data[0] == 0xef && data[1] == 0xbb && data[2] == 0xbf) return true;
+            int zeros = 0;
+            for (int i = 0; i < n; i++) if (data[i] == 0) zeros++;
+            if (zeros > n / 8)
+            {
+                // UTF-16 (LE/BE): every other byte should be zero for ASCII text.
+                int oddZero = 0, evenZero = 0;
+                for (int i = 0; i < n; i += 2)
+                {
+                    if (i + 1 < n) { if (data[i] == 0) evenZero++; if (data[i + 1] == 0) oddZero++; }
+                }
+                if (Math.Max(oddZero, evenZero) < (n / 2) * 0.6) return false;
+                try
+                {
+                    string text = (oddZero > evenZero)
+                        ? Encoding.Unicode.GetString(data, 0, n)
+                        : Encoding.BigEndianUnicode.GetString(data, 0, n);
+                    return CountControls(text) <= Math.Max(2, text.Length / 20);
+                }
+                catch { return false; }
+            }
+            string u;
+            try { u = new UTF8Encoding(false, true).GetString(data, 0, n); }
+            catch { return false; }
+            if (CountControls(u) > Math.Max(2, u.Length / 20)) return false;
+            int replacement = 0;
+            foreach (char c in u) if (c == '\ufffd') replacement++;
+            return replacement <= u.Length / 50;
+        }
+
+        // Read at most a few small entries, return an evidence score and detail.
+        private static int ScoreScheme(GameRes.ArcFile arc, out string detail, out bool recognized)
+        {
+            recognized = true;
+            detail = "";
+            var all = new List<Xp3Entry>();
+            foreach (var e in arc.Dir) { var xe = e as Xp3Entry; if (xe != null) all.Add(xe); }
+            if (all.Count == 0) { detail = "归档为空"; return 0; }
+            // Prefer small entries from different categories to avoid reading assets.
+            var chosen = new List<Xp3Entry>();
+            string[] cats = { "text", "image", "audio", "font", "other" };
+            foreach (string cat in cats)
+            {
+                foreach (var xe in all.OrderBy(x => x.UnpackedSize))
+                {
+                    if (chosen.Contains(xe)) continue;
+                    if (xe.UnpackedSize < 16 || xe.UnpackedSize > 4 * 1024 * 1024) continue;
+                    if (SafeRelative(xe.Name) == null) continue;
+                    string ext = ExtOf(xe.Name);
+                    string c = TextExtSet.Contains(ext) ? "text"
+                        : ImageExtSet.Contains(ext) ? "image"
+                        : AudioExtSet.Contains(ext) ? "audio"
+                        : FontExtSet.Contains(ext) ? "font" : "other";
+                    if (c != cat) continue;
+                    chosen.Add(xe);
+                    break;
+                }
+                if (chosen.Count >= 5) break;
+            }
+            if (chosen.Count == 0) { detail = "无适合探测的小文件"; return 0; }
+
+            int total = 0, strong = 0, hardFail = 0, reads = 0;
+            var bits = new List<string>();
+            foreach (var xe in chosen)
+            {
+                string ext = ExtOf(xe.Name);
+                byte[] buf = new byte[(int)Math.Min((uint)65536, xe.UnpackedSize)];
+                int got = 0;
+                try
+                {
+                    using (Stream s = arc.OpenEntry(xe))
+                    {
+                        int n;
+                        while (got < buf.Length && (n = s.Read(buf, got, buf.Length - got)) > 0) got += n;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    hardFail++;
+                    bits.Add(ext + ":ERR");
+                    if (bits.Count >= 6) break;
+                    continue;
+                }
+                if (got <= 0) { hardFail++; bits.Add(ext + ":empty"); continue; }
+                reads++;
+                int magic = MagicVerdict(buf, ext);
+                if (magic > 0) { strong++; total += 10; bits.Add(ext + ":magic"); }
+                else if (magic < 0)
+                {
+                    hardFail++;
+                    total -= 8;
+                    bits.Add(ext + ":badmagic");
+                }
+                else if (LooksText(buf, got)) { strong++; total += 7; bits.Add(ext + ":text"); }
+                else { total += 1; bits.Add(ext + ":bin"); }
+            }
+            detail = string.Join(",", bits.ToArray());
+            if (hardFail > 0) total -= hardFail * 3;
+            if (strong == 0) total = Math.Min(total, 0);
+            return total;
+        }
+
+        private static int Attempt(string archive, string candidatesFile)
+        {
+            if (!File.Exists(archive)) { Fail("找不到归档: " + archive); return 2; }
+            if (!File.Exists(candidatesFile)) { Fail("找不到候选方案文件: " + candidatesFile); return 2; }
+            LoadGameData();
+            var candidates = new List<string>();
+            foreach (string line in File.ReadAllLines(candidatesFile, Encoding.UTF8))
+            {
+                string t = line.Trim();
+                if (t.Length > 0 && !t.StartsWith("#")) candidates.Add(t);
+            }
+            if (candidates.Count == 0) { Console.WriteLine("ERROR\t候选方案为空"); return 2; }
+            Console.WriteLine("ATTEMPT_START\t" + candidates.Count + "\t" + B64(archive));
+            int recognized = 0, readable = 0;
+            string best = null;
+            int bestScore = -1000000;
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                string scheme = candidates[i];
+                int score = -1000000;
+                string detail = "";
+                bool rec = false;
+                bool validName = GameRes.Formats.KiriKiri.Xp3Opener.KnownSchemes.ContainsKey(scheme)
+                    || GameRes.Formats.KiriKiri.Xp3Opener.NoCryptTitles.Contains(scheme);
+                if (!validName) { detail = "未知方案名"; }
+                else
+                {
+                    try { var arc = OpenArchive(archive, scheme); rec = true; recognized++; score = ScoreScheme(arc, out detail, out rec); }
+                    catch (Exception ex) { Exception inn = ex; while (inn.InnerException != null) inn = inn.InnerException; detail = inn.GetType().Name + ": " + Clean(inn.Message); }
+                    finally { ResetVfs(); }
+                }
+                if (score > 0) readable++;
+                Console.WriteLine("PROBE\t" + i + "\t" + score + "\t" + (rec ? "1" : "0") + "\t" + B64(scheme) + "\t" + Clean(detail));
+                if (score > bestScore) { bestScore = score; best = scheme; }
+                // Strong evidence: at least 2 independent valid files / a magic match.
+                if (score >= 15)
+                {
+                    Console.WriteLine("STOPPED\t" + (i + 1) + "\t" + candidates.Count);
+                    break;
+                }
+            }
+            if (bestScore > 0) Console.WriteLine("BEST\t" + bestScore + "\t" + B64(best));
+            else Console.WriteLine("BEST\t0\t");
+            Console.WriteLine("DONE\t" + candidates.Count + "\t" + recognized + "\t" + readable);
+            return 0;
         }
 
         private static int List(string archive, string scheme)

@@ -1,8 +1,14 @@
 # kirikiri-toolkit
 
-KiriKiri 游戏资源与翻译工具集：**KrkrXP3 文件管理器（Tkinter GUI）+ GARbro 解密引擎 + krkrxp3 命令行 + BlueKiri**。
+KiriKiri 游戏资源与翻译工具集：**KiriKiri 工坊（Tkinter GUI，内嵌 XP3 文件管理、GARbro 解密引擎与 BlueKiri 文本工具）+ krkrxp3 命令行**。
 
 本仓库主要服务 Windows。所有解包、打包都写入你指定的目录，不会自动修改游戏原目录。
+
+## 界面预览
+
+![KiriKiri 工坊 · XP3 文件管理器 2.0](docs/screenshots/v2-main.png)
+
+![GARbro 方案库（按加密类型排序、可按类型筛选、可自动尝试）](docs/screenshots/v2-garbro-dialog.png)
 
 ## 目录
 
@@ -22,14 +28,15 @@ KiriKiri 游戏资源与翻译工具集：**KrkrXP3 文件管理器（Tkinter GU
    - 也可以 `pythonw.exe .\krkrxp3\manager\krkrxp3_manager.py`。
 2. 在左侧找游戏目录，双击 `.xp3`：右侧显示目录树和条目。
 3. 普通方案：选加密方式（`none` / `neko_vol0` / `neko_vol1` 等）后点「解包选中…」或「解包全部…」。
-4. 游戏专用加密（如 Saku Saku 的 `CxEncryption`）：点 **「GARbro 解包…」** → 输入游戏名筛选（`Koi ga Saku`）→ 选 `Koi ga Saku Koro Sakura Doki` 方案 → 选择只解当前选中项或全部。
+4. 游戏专用加密（如 Saku Saku 的 `CxEncryption`）：点 **「GARbro 解包…」** → 输入游戏名或类型筛选（`Koi ga Saku` / `CxEncryption`）→ 选 `Koi ga Saku Koro Sakura Doki` 方案 → 选择只解当前选中项或全部。也可直接点「自动尝试当前列表」让它试探。
 5. 打包/修改资源：用「打包此文件夹…」或右上「重新打包为 XP3…」。
-6. 修改 `.ks` 翻译文本：在 `BlueKiri/` 中用 `python .\blueKiri.py` → 菜单 3 拆分、4 回填、1/2 调 krkrxp3 解包/打包。详见 `工具使用说明.md`。
+6. 修改 `.ks` 翻译文本：在左侧工作台点「BlueKiri 文本工具」打开内嵌控制台 → 菜单 3 拆分、4 回填、1/2 调 krkrxp3 解包/打包。也可在 `BlueKiri/` 独立运行。详见 `工具使用说明.md`。
 
 ## 本次新增/修改
 
+- **v2.0 统一深色界面**（2026-12-31）：左侧工作台整合 XP3 文件管理 / GARbro 方案库 / BlueKiri 文本工具；Playnite 风格深色主题；打开 XP3 时左侧自动跳到所在目录并选中该文件；GARbro 方案窗支持类型下拉、搜索、排序和自动尝试（最多 240 个候选）。Saku Saku 的 140 个 CxEncryption 候选约 4.3 秒命中。
 - **KrkrXP3 文件管理器**（新增）：`krkrxp3/manager/krkrxp3_manager.py`、`xp3_format.py`、README、启动脚本；双栏文件管理、目录树、筛选、PNG/GIF 与文本预览、选择解包、全量解包、重新打包、CSV 清单。
-- **GARbro 桥接**（新增）：`garbro-bridge/garbro_bridge.cs` + exe。加载 GARbro 的 `GameRes.dll`/`ArcFormats.dll`，列出 951 条 XP3 游戏/算法方案（53 种算法类），支持按方案查看和解包；`suggest` 提供游戏名猜测。
+- **GARbro 桥接**（新增）：`garbro-bridge/garbro_bridge.cs` + exe。加载 GARbro 的 `GameRes.dll`/`ArcFormats.dll`，列出 951 条 XP3 游戏/算法方案（53 种算法类），支持按方案查看和解包、`suggest` 游戏名猜测，以及 v2.0 新增的 `attempt`（魔数/文本特征自动试探方案）。
 - **BlueKiri**（修改）：菜单 1 解包 xp3、2 打包 xp3 改走 `krkrxp3.exe`，不再依赖 `kikiriki.exe`；支持设置 `KRKRXP3_EXE` 或自动在 `..\krkrxp3\krkrxp3.exe` 查找。
 - 启动脚本、快捷方式说明、路径写法改为不依赖具体用户名。
 
