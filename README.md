@@ -1,12 +1,12 @@
 # kirikiri-toolkit
 
-KiriKiri 游戏资源与翻译工具集：**KiriKiri 工坊（XP3 文件管理器 2.1，可单文件 exe 直接运行；整合 XP3 文件管理、GARbro 解密引擎与 BlueKiri 文本工具）+ krkrxp3 命令行**。
+KiriKiri 游戏资源与翻译工具集：**KiriKiri 工坊（归档文件管理器 2.2，可单文件 exe 直接运行；整合 XP3 文件管理、GARbro 通用归档/解密引擎与 BlueKiri 文本工具）+ krkrxp3 命令行**。
 
 本仓库主要服务 Windows。所有解包、打包都写入你指定的目录，不会自动修改游戏原目录。
 
 ## 界面预览
 
-![KiriKiri 工坊 2.1 主界面](docs/screenshots/v2.1-main.png)
+![KiriKiri 工坊 2.2 主界面](docs/screenshots/v2.2-main.png)
 
 ![GARbro 方案库（按加密类型排序、可按类型筛选、可自动尝试）](docs/screenshots/v2.1-garbro-dialog.png)
 
@@ -20,31 +20,40 @@ KiriKiri 游戏资源与翻译工具集：**KiriKiri 工坊（XP3 文件管理�
 | `krkrxp3/manager/` | 主界面源码：`krkrxp3_manager.py`、`bluekiri_gui.py`、`xp3_format.py`、图标、旧版启动脚本和单独 README。 |
 | `krkrxp3/` | `krkrxp3.exe` 与说明（上游 DarlingGoose/krkrxp3）；纯 XP3 命令行解包/打包/看索引。 |
 | `GARbro/` | GARbro-Mod 1.0.2.3 的 Windows 二进制（上游 crskycode/GARbro，MIT）。 |
-| `garbro-bridge/` | C#/.NET 桥接，`garbro_bridge.exe` + `garbro_bridge.cs`；让主界面直接调用 GARbro 的 XP3 解密能力。 |
+| `garbro-bridge/` | C#/.NET 桥接，`garbro_bridge.exe` + `garbro_bridge.cs`；让主界面直接调用 GARbro 的通用归档浏览/解包与 XP3 解密能力。 |
 | `BlueKiri/` | 原 BlueKiri 0.6 命令行脚本（作者 BlueM1ST）；主界面里的 BlueKiri 文本工具已把文本操作做成了表单。 |
 | `工具使用说明.md` | 四个工具的使用方法、限制、完整工作流。 |
 
 ## 快速开始
 
 **方式一（推荐，免安装 Python）**：双击 [`release/KiriKiri工坊.exe`](release/KiriKiri工坊.exe) 即可。
-单文件 exe 首次启动会先解压到临时目录，通常需要几秒钟；也可以把 `.xp3` 文件拖到 exe 上直接打开。
+单文件 exe 首次启动会先解压到临时目录，通常需要几秒钟；也可以把 `.xp3` / `.zip` 等归档文件拖到 exe 上直接打开。
 
 **方式二（源码，需要 Python 3.12）**：双击 `krkrxp3\manager\启动 KrkrXP3 文件管理器.bat`，或运行 `pythonw.exe .\krkrxp3\manager\krkrxp3_manager.py`。
 
 ### 界面怎么用
 
 1. **顶栏 4 个工作区按钮**（旧的左上菜单栏与左侧大侧栏已移除，功能全部收进这里）：
-   - `XP3 文件管理`：当前主界面；
+   - `文件管理`：当前主界面；
    - `GARbro 方案库`：按游戏名 / 加密类型 / 搜索筛选 951 条 XP3 方案，再选解包或自动尝试；
    - `BlueKiri 文本工具`：打开 4 个表单标签页——拆分 `.ks`、回填 `.ks`、TL 读取、TL 回填；
    - `刷新本地目录`：刷新左侧当前目录。
    右上角还有 `使用说明`、`关于`。
-2. **左边：本地文件**。地址栏 / 上一级 / 主目录导航；双击文件夹进入，双击 `.xp3` 在右侧打开；打开归档时左侧会自动跳到该目录并选中文件。选中文件夹可点 `打包此文件夹…`，或点 `选择 XP3…` 打开其它归档。
-3. **右边：XP3 归档**。目录树显示原始大小、压缩后、是否加密、时间；支持文件名筛选、表头排序、`展开全部` / `折叠全部`。双击文件预览（文本 / PNG / GIF），选中条目后可预览、`解包选中…`、`解包全部…`、`导出清单…`。
-4. **普通 XP3**：在归档区下方选加密方式（`none` / `neko_vol0` / `neko_vol0_steam` / `neko_vol1` / `neko_vol1_steam`）再解包；全量解包和打包走 krkrxp3。
-5. **游戏专用加密**（如 Saku Saku 的 `CxEncryption`）：点顶栏 `GARbro 方案库` → 搜索 `Koi ga Saku` 或选类型 `CxEncryption` → 选中 `Koi ga Saku Koro Sakura Doki` → `使用所选方案` → 只解选中项或全部。也可以直接点 `自动尝试当前列表`（最多 240 个候选，按文件魔数和文本特征打分；Saku 的 140 个 Cx 候选约 4.3 秒命中）。
-6. **BlueKiri 文本工具**：点顶栏 `BlueKiri 文本工具`，在独立窗口的 4 个标签页里填路径、点按钮运行，无需命令行输入。拆分和回填规则与原版 BlueKiri 0.6 一致。
-7. **重新打包**：在右侧或文件区选择目录/文件 → `重新打包为 XP3…`；可填加密方式，以及 flatten / save-timestamps / omit-path-terminators。
+2. **选择文件 / 选择文件夹**：顶栏 `选择文件…` 直接从资源管理器挑归档（默认筛选 XP3 / ZIP / 7z / RAR 等常见格式，也提供 `所有文件`）；`选择文件夹…` 可直接跳转目录。打开归档后左侧自动跳到所在目录并选中文件；也可以把归档文件拖到 exe 上，或在地址栏输入路径。
+3. **左边：本地文件**。地址栏 / 上一级 / 主目录导航；双击文件夹进入，双击归档（按扩展名识别常见格式）在右侧打开；其它文件用系统默认程序打开。选中文件夹后可用左下角 `打包当前文件夹为 XP3…` 直接打包（这个按钮始终可见）。
+4. **右边：归档**。标题会显示 `XP3 归档` 或 `ZIP 归档 · GARbro` 等；目录树显示原始大小、压缩后、是否加密、时间；支持文件名筛选、表头排序、`展开全部` / `折叠全部`。双击文件预览（文本 / PNG / GIF），选中条目后可预览、`解包选中…`、`解包全部…`、`导出清单…`。
+5. **普通 XP3**：在归档区下方选加密方式（`none` / `neko_vol0` / `neko_vol0_steam` / `neko_vol1` / `neko_vol1_steam`）再解包；全量解包和打包走 krkrxp3。
+6. **游戏专用加密**（如 Saku Saku 的 `CxEncryption`）：点顶栏 `GARbro 方案库` → 搜索 `Koi ga Saku` 或选类型 `CxEncryption` → 选中 `Koi ga Saku Koro Sakura Doki` → `使用所选方案` → 只解选中项或全部。也可以直接点 `自动尝试当前列表`（最多 240 个候选，按文件魔数和文本特征打分；Saku 的 140 个 Cx 候选约 4.3 秒命中）。
+7. **其它归档（ZIP / 7z / RAR 等）**：不用选 XP3 加密方式，打开时自动走 GARbro 通用模式；可以筛选、预览、`解包选中…`、`解包全部…`、`导出清单…`。能识别哪些格式由 GARbro 决定；这类归档只读浏览/解包，不支持重新打包，也没有 XP3 方案库或加密下拉。
+8. **BlueKiri 文本工具**：点顶栏 `BlueKiri 文本工具`，在独立窗口的 4 个标签页里填路径、点按钮运行，无需命令行输入。拆分和回填规则与原版 BlueKiri 0.6 一致。
+9. **重新打包**：在右侧或文件区选择目录/文件 → `重新打包为 XP3…`；可填加密方式，以及 flatten / save-timestamps / omit-path-terminators。
+
+## v2.2 更新（2026-12-31）
+
+- **修掉被挤掉的入口**：左栏底部的 `打包当前文件夹为 XP3…` 现在固定占位，窗口缩放也看得见；顶栏新增 `选择文件…` 和 `选择文件夹…`，可以直接从资源管理器选文件/路径，不用手动填地址。
+- **GARbro 不再只管 XP3**：新增通用归档模式。`.xp3` 仍优先走内置解析（保留方案库与重新打包）；其它由 GARbro 识别的归档（已实测 ZIP）自动通过 `garbro_bridge.exe` 读取，支持目录树、筛选、预览、选中解包/全解、导出 CSV。打不开会保留当前归档并提示。重新打包仍仅支持 XP3。
+- **界面文案**：窗口标题和顶栏入口统一为“归档文件管理器 / 文件管理”，右栏标题按格式显示“XP3 归档”或“ZIP 归档 · GARbro”。
+- 新增 `docs/screenshots/v2.2-main.png`；更新 README / 管理器 README / 使用说明。
 
 ## v2.1 更新（2026-12-31）
 
@@ -57,7 +66,7 @@ KiriKiri 游戏资源与翻译工具集：**KiriKiri 工坊（XP3 文件管理�
 ## 后端与安全
 
 - `krkrxp3.exe` 负责原生全量解包和打包；原生只支持 `none` / `neko_vol0` / `neko_vol0_steam` / `neko_vol1` / `neko_vol1_steam`。
-- GARbro 的 951 条 XP3 方案（53 种算法类，497 条带加密）通过 `garbro_bridge.exe` 调用 `GameRes.dll` + `ArcFormats.dll` 只读解包；不保证 100% 覆盖，选错方案会失败或乱码。
+- GARbro 的 951 条 XP3 方案（53 种算法类，497 条带加密）通过 `garbro_bridge.exe` 调用 `GameRes.dll` + `ArcFormats.dll` 只读解包；不保证 100% 覆盖，选错方案会失败或乱码。ZIP / 7z / RAR 等其它归档走 GARbro 的通用识别与默认解包选项（空加密方案），不弹 XP3 方案窗。
 - **重新打包仍只支持 krkrxp3 原生的 5 种方案**；GARbro 仅用于只读解包。
 - 安全保护：拒绝绝对路径、`..`、超长组件（>240 字节）、超长总路径（>1024 字节）。Saku Saku 的“版权保护提示”超长文件名会被隐藏，不写出。
 - 打开归档只读；解包全部前若输出目录非空会询问；不自动修改游戏原目录。

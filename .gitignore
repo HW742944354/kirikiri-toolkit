@@ -3,6 +3,10 @@ __pycache__/
 *.py[cod]
 *.pyd
 
+# PyInstaller intermediates (the release exe is tracked explicitly)
+build/
+*.spec
+
 # Local/log/temp files
 *.log
 *.tmp

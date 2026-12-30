@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KrkrXP3 文件管理器
+"""KiriKiri 工坊 · 归档文件管理器
 
-一个面向 KiriKiri XP3 归档的轻量 Tkinter 文件管理器：
-  - 左侧浏览本地文件夹（进入目录、双击打开 XP3、双击普通文件用系统程序打开）
-  - 右侧以目录树查看 XP3 索引，支持筛选 / 预览 / 解包选中 / 解包全部
+一个面向 KiriKiri XP3 与常见 GARbro 归档的 Tkinter 文件管理器：
+  - 左侧浏览本地文件夹（进入目录、选择文件/文件夹、双击打开归档）
+  - 右侧以目录树查看 XP3 或 ZIP 等通用归档，支持筛选 / 预览 / 解包选中 / 解包全部
   - 把本地文件夹重新打包成 XP3（调用 krkrxp3.exe）
   - 导出当前清单为 CSV
 
@@ -21,11 +21,13 @@ import datetime as _dt
 import math
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import tkinter as tk
+from dataclasses import dataclass
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -53,6 +55,22 @@ if _FROZEN:
 else:
     DEFAULT_START = HERE.parent if HERE.parent.is_dir() else Path.home()
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# File-dialog filter.  GARbro ships dozens of archive formats; the common
+# extensions are listed for convenience, and “所有文件” lets GARbro sniff any
+# other game archive by signature/name.
+ARCHIVE_PATTERNS = (
+    "*.xp3 *.zip *.7z *.rar *.tar *.gz *.tgz *.bz2 *.xz *.iso *.img "
+    "*.exe *.arc *.pak *.dat *.bin *.ks *.scn *.pfs *.xp *.grp *.vpk "
+    "*.rpa *.nsa *.nsc"
+)
+ARCHIVE_EXTS = {tok.lstrip("*.").lower() for tok in ARCHIVE_PATTERNS.split()}
+ARCHIVE_FILETYPES = [
+    ("常见归档（XP3 / ZIP 等，也可选所有文件）", ARCHIVE_PATTERNS),
+    ("所有文件（GARbro 自动识别）", "*.*"),
+    ("XP3 归档", "*.xp3"),
+    ("ZIP 归档", "*.zip"),
+]
 
 TEXT_PREVIEW_EXTS = {
     "txt", "csv", "tsv", "ks", "tjs", "asd", "ini", "cfg", "conf", "json",
@@ -109,6 +127,30 @@ def type_label_for(path: Path, is_dir: bool = False) -> str:
     if suffix == "xp3":
         return "XP3 归档"
     return suffix.upper() + " 文件"
+
+
+@dataclass(frozen=True)
+class GarEntry:
+    """A row returned by GARbro's generic archive lister.
+
+    The field names mirror the parts of Xp3Entry that the shared archive tree
+    and preview window use, so both backends can feed the same UI.
+    """
+
+    index: int
+    path: str
+    uncompressed_size: int
+    compressed_size: int
+    encrypted: bool = False
+    timestamp_ms: int = 0
+    adler32: int | None = None
+
+    @property
+    def extension(self) -> str:
+        name = self.path.rsplit("/", 1)[-1]
+        if "." not in name:
+            return ""
+        return name.rsplit(".", 1)[-1].lower()
 
 
 class PreviewWindow(tk.Toplevel):
@@ -462,12 +504,13 @@ class GarSchemeDialog(tk.Toplevel):
 class KrkrXP3Manager:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("KiriKiri 工坊 · XP3 文件管理器")
+        self.root.title("KiriKiri 工坊 · 归档文件管理器")
         self.root.geometry("1280x820+16+12")
         self.root.minsize(1100, 700)
 
         self.local_dir = DEFAULT_START
         self.local_map: dict[str, Path] = {}
+        self.archive_mode: str | None = None
         self.archive_path: Path | None = None
         self.entries: list[xp3.Xp3Entry] = []
         self.safe_entries: list[xp3.Xp3Entry] = []
@@ -487,6 +530,7 @@ class KrkrXP3Manager:
         self.path_var = tk.StringVar(value=str(self.local_dir))
         self.local_title_var = tk.StringVar(value="")
         self.archive_title_var = tk.StringVar(value="尚未打开归档")
+        self.archive_kind_var = tk.StringVar(value="归档内容")
         self.archive_meta_var = tk.StringVar(value="")
         self.filter_var = tk.StringVar(value="")
         self.enc_var = tk.StringVar(value="none")
@@ -629,7 +673,7 @@ class KrkrXP3Manager:
             )
 
         for text, cmd, active in (
-            ("XP3 文件管理", lambda: None, True),
+            ("文件管理", lambda: None, True),
             ("GARbro 方案库", self.garbro_extract, False),
             ("BlueKiri 文本工具", self.open_bluekiri_tools, False),
             ("刷新本地目录", self.refresh_local, False),
@@ -653,9 +697,9 @@ class KrkrXP3Manager:
         tk.Frame(titleline, bg=C["accent"], width=4, height=38).pack(side="left", padx=(0, 10))
         ttl = tk.Frame(titleline, bg=C["bg"])
         ttl.pack(side="left")
-        tk.Label(ttl, text="XP3 文件管理", font=("Microsoft YaHei UI", 20, "bold"),
+        tk.Label(ttl, text="归档文件管理", font=("Microsoft YaHei UI", 20, "bold"),
                  fg=C["text"], bg=C["bg"]).pack(anchor="w")
-        tk.Label(ttl, text="本地浏览  ·  归档索引  ·  解包 / 重打包  ·  GARbro 按类型解密",
+        tk.Label(ttl, text="本地浏览  ·  XP3 / ZIP 等归档  ·  解包 / 重打包  ·  GARbro 自动识别与解密",
                  fg=C["muted"], bg=C["bg"], font=("Microsoft YaHei UI", 9)).pack(anchor="w")
         tk.Label(titleline, text="PLAYNITE-INSPIRED  /  OFFLINE", fg="#5c7a96", bg=C["bg"],
                  font=("Segoe UI", 7, "bold")).pack(side="right", anchor="n", pady=(4, 0))
@@ -674,6 +718,17 @@ class KrkrXP3Manager:
                    command=self.go_parent).pack(side="left", padx=(0, 5), pady=6)
         ttk.Button(top, text="主目录", style="Tool.TButton",
                    command=lambda: self.navigate(Path.home())).pack(side="left", padx=(0, 5), pady=6)
+        self.btn_choose_file = ttk.Button(
+            top, text="选择文件…", style="Accent.TButton",
+            command=self.choose_archive,
+        )
+        self.btn_choose_file.pack(side="left", padx=(4, 5), pady=6)
+        self.btn_choose_folder = ttk.Button(
+            top, text="选择文件夹…", style="Tool.TButton",
+            command=self.choose_folder,
+        )
+        self.btn_choose_folder.pack(side="left", padx=(0, 5), pady=6)
+        self._action_buttons += [self.btn_choose_file, self.btn_choose_folder]
 
         # main split
         main = ttk.Panedwindow(content, orient=tk.HORIZONTAL)
@@ -691,6 +746,15 @@ class KrkrXP3Manager:
                  font=("Segoe UI", 7, "bold")).pack(side="left", padx=(8, 0))
         tk.Label(left, textvariable=self.local_title_var, bg=C["card"], fg=C["muted"],
                  anchor="w", font=("Consolas", 8)).pack(fill="x", padx=12, pady=(2, 4))
+        # Keep this action row visible even when the window is at its minimum
+        # height: pack it from the bottom before the expanding tree takes space.
+        lbtns = tk.Frame(left, bg=C["card"])
+        lbtns.pack(side="bottom", fill="x", padx=10, pady=(2, 10))
+        b = ttk.Button(lbtns, text="打包当前文件夹为 XP3…", style="Tool.TButton",
+                       command=lambda: self.open_repack_dialog(self.local_dir))
+        b.pack(side="left")
+        self._action_buttons.append(b)
+        self.btn_pack_this = b
         ltf = tk.Frame(left, bg=C["card"])
         ltf.pack(fill="both", expand=True, padx=10, pady=(2, 4))
         ltf.rowconfigure(0, weight=1)
@@ -714,22 +778,12 @@ class KrkrXP3Manager:
         self.local_tree.bind("<Double-1>", self._on_local_double)
         self.local_tree.bind("<Return>", self._on_local_enter)
 
-        lbtns = tk.Frame(left, bg=C["card"])
-        lbtns.pack(fill="x", padx=10, pady=(2, 10))
-        b = ttk.Button(lbtns, text="打包此文件夹…", style="Tool.TButton",
-                       command=lambda: self.open_repack_dialog(self.local_dir))
-        b.pack(side="left")
-        self._action_buttons.append(b)
-        self.btn_pack_this = b
-        ttk.Button(lbtns, text="选择 XP3…", style="Tool.TButton",
-                   command=self.choose_archive).pack(side="right")
-
         # ------------------------------------------ right: archive card
         right = tk.Frame(main, bg=C["card"], highlightthickness=1, highlightbackground=C["border"])
         main.add(right, weight=2)
         rhead = tk.Frame(right, bg=C["card"])
         rhead.pack(fill="x", padx=12, pady=(10, 0))
-        tk.Label(rhead, text="XP3 归档", bg=C["card"], fg=C["text"],
+        tk.Label(rhead, textvariable=self.archive_kind_var, bg=C["card"], fg=C["text"],
                  font=("Microsoft YaHei UI", 11, "bold")).pack(side="left")
         tk.Label(rhead, text="ARCHIVE", bg=C["card"], fg=C["accent"],
                  font=("Segoe UI", 7, "bold")).pack(side="left", padx=(8, 0))
@@ -869,10 +923,7 @@ class KrkrXP3Manager:
             messagebox.showerror("路径错误", str(exc))
             return
         if p.is_file():
-            if p.suffix.lower() == ".xp3":
-                self.open_archive(p)
-            else:
-                self.navigate(p.parent, select=p)
+            self.open_any_file(p)
             return
         self.navigate(p)
 
@@ -960,8 +1011,8 @@ class KrkrXP3Manager:
             return
         if path.is_dir():
             self.navigate(path)
-        elif path.suffix.lower() == ".xp3":
-            self.open_archive(path)
+        elif path.suffix.lower() in ARCHIVE_EXTS:
+            self.open_any_file(path)
         else:
             try:
                 os.startfile(str(path))  # type: ignore[attr-defined]
@@ -969,31 +1020,75 @@ class KrkrXP3Manager:
                 messagebox.showerror("无法打开", str(exc))
 
     def choose_archive(self):
-        f = filedialog.askopenfilename(
-            parent=self.root,
-            title="选择 XP3 归档",
-            initialdir=str(self.local_dir),
-            filetypes=[("XP3 归档", "*.xp3"), ("所有文件", "*.*")],
-        )
-        if f:
-            self.open_archive(Path(f))
-
-    # ---------------------------------------------------------------- archive
-    def open_archive(self, path: Path | str):
         if self._busy:
             self._set_status("当前有任务正在运行，请稍候。")
             return
-        p = Path(path).expanduser().resolve()
+        initial = self.local_dir if self.local_dir.is_dir() else HERE
+        f = filedialog.askopenfilename(
+            parent=self.root,
+            title="选择文件（XP3 / ZIP 等归档，GARbro 自动识别格式）",
+            initialdir=str(initial),
+            filetypes=ARCHIVE_FILETYPES,
+        )
+        if f:
+            self.open_any_file(Path(f))
+
+    def choose_folder(self):
+        if self._busy:
+            self._set_status("当前有任务正在运行，请稍候。")
+            return
+        d = filedialog.askdirectory(
+            parent=self.root, title="选择文件夹",
+            initialdir=str(self.local_dir),
+        )
+        if d:
+            self.navigate(Path(d))
+
+    # ---------------------------------------------------------------- archive
+    def open_any_file(self, path: Path | str) -> bool:
+        """Open a path picked from disk, whatever archive format it is."""
+        if self._busy:
+            self._set_status("当前有任务正在运行，请稍候。")
+            return False
+        try:
+            p = Path(path).expanduser().resolve()
+        except OSError as exc:
+            messagebox.showerror("打开失败", str(exc))
+            return False
         if not p.is_file():
             messagebox.showerror("打开失败", f"找不到文件：\n{p}")
-            return
+            return False
+        # XP3 gets the fast built-in parser first; GARbro's generic reader is
+        # a fallback for unusual XP3 headers and all other archive formats.
+        if p.suffix.lower() == ".xp3":
+            if self.open_archive(p, show_errors=False):
+                return True
+            self._log(f"XP3 快速解析失败，尝试 GARbro 通用方式：{p.name}")
+        return self.open_generic_archive(p)
+
+    def open_archive(self, path: Path | str, *, show_errors: bool = True) -> bool:
+        if self._busy:
+            self._set_status("当前有任务正在运行，请稍候。")
+            return False
+        try:
+            p = Path(path).expanduser().resolve()
+        except OSError as exc:
+            messagebox.showerror("打开失败", str(exc))
+            return False
+        if not p.is_file():
+            if show_errors:
+                messagebox.showerror("打开失败", f"找不到文件：\n{p}")
+            return False
         try:
             entries = xp3.parse_xp3_index(p)
             safe, hidden = xp3.safe_entries(entries)
         except Exception as exc:
-            messagebox.showerror("打开失败", f"这个文件不是可识别的 XP3，或索引损坏：\n{exc}")
-            self._log(f"打开失败 {p}: {exc}")
-            return
+            if show_errors:
+                messagebox.showerror("打开失败", f"这个文件不是可识别的 XP3，或索引损坏：\n{exc}")
+            self._log(f"XP3 快速解析失败 {p.name}: {exc}")
+            return False
+        self.archive_mode = "xp3"
+        self.archive_kind_var.set("XP3 归档")
         self.archive_path = p
         self.entries = entries
         self.safe_entries = safe
@@ -1023,6 +1118,119 @@ class KrkrXP3Manager:
             )
         else:
             self._set_status(f"已打开 {p.name}（{len(safe)} 个条目）。")
+        return True
+
+    def _run_garbro_list(self, path: Path) -> tuple[list[GarEntry], int]:
+        """Ask the GARbro bridge to identify and list an archive generically."""
+        args = [
+            str(GARBRO_BRIDGE), "--engine", str(GARBRO_DIR),
+            "list", str(path), "",
+        ]
+        cp = subprocess.run(
+            args, capture_output=True, timeout=180, creationflags=NO_WINDOW,
+        )
+        text = cp.stdout.decode("utf-8-sig", "replace")
+        errout = cp.stderr.decode("utf-8-sig", "replace")
+        entries: list[GarEntry] = []
+        info: list[str] | None = None
+        error_line = ""
+        for raw in text.splitlines():
+            if not raw:
+                continue
+            parts = raw.split("\t")
+            tag = parts[0]
+            if tag == "INFO" and len(parts) >= 6:
+                info = parts
+            elif tag == "ENTRY" and len(parts) >= 6:
+                try:
+                    idx = int(parts[1])
+                    usize = int(parts[2])
+                    csize = int(parts[3])
+                    enc = parts[4].strip().lower() not in ("", "0", "false", "no")
+                    name = base64.b64decode(parts[5]).decode("utf-8", "replace")
+                except Exception:
+                    continue
+                name = name.replace("\\", "/").lstrip("/")
+                if name:
+                    entries.append(GarEntry(
+                        index=idx, path=name, uncompressed_size=usize,
+                        compressed_size=csize, encrypted=enc,
+                    ))
+            elif tag == "ERROR":
+                error_line = parts[1].strip() if len(parts) > 1 else raw.strip()
+        if cp.returncode != 0:
+            detail = error_line or errout.strip()
+            if not detail:
+                lines = [ln for ln in text.splitlines() if ln.strip()]
+                detail = lines[-1] if lines else f"garbro_bridge 退出码 {cp.returncode}"
+            raise RuntimeError(detail)
+        n_enc = 0
+        if info:
+            try:
+                n_enc = int(info[5])
+            except (ValueError, IndexError):
+                n_enc = 0
+        if not n_enc:
+            n_enc = sum(1 for e in entries if e.encrypted)
+        return entries, n_enc
+
+    def open_generic_archive(self, path: Path | str) -> bool:
+        """Open any archive GARbro understands (ZIP, 7z, game packs, ...)."""
+        if self._busy:
+            self._set_status("当前有任务正在运行，请稍候。")
+            return False
+        try:
+            p = Path(path).expanduser().resolve()
+        except OSError as exc:
+            messagebox.showerror("打开失败", str(exc))
+            return False
+        if not p.is_file():
+            messagebox.showerror("打开失败", f"找不到文件：\n{p}")
+            return False
+        if not self._garbro_ready():
+            return False
+        self._set_status(f"正在用 GARbro 识别归档：{p.name}…")
+        self._log(f"GARbro 通用识别：{p}")
+        try:
+            entries, n_enc = self._run_garbro_list(p)
+        except Exception as exc:
+            self._log(f"GARbro 通用打开失败 {p.name}: {exc}")
+            msg = f"GARbro 无法把这个文件当作归档打开：\n{p}\n\n{exc}"
+            if p.suffix.lower() == ".xp3":
+                msg += "\n\n如果这是 XP3，可尝试“GARbro 方案库”里的游戏专用加密方案。"
+            messagebox.showerror("无法打开归档", msg)
+            self._set_status(f"无法识别归档：{p.name}")
+            return False
+        safe, hidden = xp3.safe_entries(entries)
+        self.archive_mode = "garbro"
+        self.archive_path = p
+        self.entries = entries
+        self.safe_entries = safe
+        self.hidden_entries = hidden
+        self.encrypted_count = max(n_enc, sum(1 for e in safe if e.encrypted))
+        suffix = p.suffix[1:].upper() if p.suffix else ""
+        self.archive_kind_var.set(f"{suffix} 归档 · GARbro" if suffix else "GARbro 通用归档")
+        self.filter_var.set("")
+        self._active_filter = ""
+        self._build_archive_tree(safe)
+        self.archive_title_var.set("当前归档：" + short_path(str(p), 58))
+        bits = [f"{len(safe):,} 条", f"解压 {human_size(sum(e.uncompressed_size for e in safe))}"]
+        if hidden:
+            bits.append(f"隐藏 {len(hidden)} 条")
+        if self.encrypted_count:
+            bits.append(f"加密 {self.encrypted_count}")
+        self.archive_meta_var.set(" · ".join(bits))
+        self._log(
+            f"已通过 GARbro 通用模式打开 {p}：{len(entries)} 个条目（显示 {len(safe)} 个）。"
+        )
+        try:
+            self.navigate(p.parent, select=p)
+        except Exception:
+            self._set_status("归档已打开，但左侧目录同步失败。")
+        self._set_status(
+            f"已通过 GARbro 打开 {p.name}（{len(safe)} 个条目，通用模式）。"
+        )
+        return True
 
     def _build_archive_tree(self, entries):
         tree = self.archive_tree
@@ -1116,33 +1324,80 @@ class KrkrXP3Manager:
     def _on_archive_enter(self, _event=None):
         self.preview_selected()
 
+    def _gar_extract_entry_bytes(self, entry: GarEntry) -> bytes:
+        """Extract one generic entry to a temp directory and return its bytes."""
+        if not self.archive_path:
+            raise RuntimeError("没有打开的归档")
+        outdir = Path(tempfile.mkdtemp(prefix="krkrxp3_gar_preview_"))
+        fd, tmp = tempfile.mkstemp(prefix="krkrxp3_gar_preview_", suffix=".txt")
+        os.close(fd)
+        listfile = Path(tmp)
+        try:
+            listfile.write_text(entry.path, encoding="utf-8")
+            args = [
+                str(GARBRO_BRIDGE), "--engine", str(GARBRO_DIR),
+                "extract", str(self.archive_path), str(outdir), "", str(listfile),
+            ]
+            cp = subprocess.run(
+                args, capture_output=True, timeout=180, creationflags=NO_WINDOW,
+            )
+            text = cp.stdout.decode("utf-8-sig", "replace")
+            errout = cp.stderr.decode("utf-8-sig", "replace")
+            if cp.returncode != 0:
+                errline = next(
+                    (line.split("\t", 1)[1].strip() for line in text.splitlines()
+                     if line.startswith("ERROR\t")), ""
+                )
+                raise RuntimeError(errline or errout.strip() or f"GARbro 退出码 {cp.returncode}")
+            target = outdir.joinpath(*entry.path.split("/"))
+            if target.is_file():
+                return target.read_bytes()
+            produced = [p for p in outdir.rglob("*") if p.is_file()]
+            if len(produced) == 1:
+                return produced[0].read_bytes()
+            raise RuntimeError("GARbro 没有写出这条内容（可能使用了不支持的加密方式）。")
+        finally:
+            try:
+                listfile.unlink()
+            except OSError:
+                pass
+            shutil.rmtree(outdir, ignore_errors=True)
+
     def preview_selected(self):
         if not self.archive_path:
-            messagebox.showinfo("预览", "请先打开一个 XP3 归档。")
+            messagebox.showinfo("预览", "请先打开一个归档。")
             return
         entries = self._selected_entries()
         if not entries:
             messagebox.showinfo("预览", "请先在右侧选中一个文件。")
             return
         entry = entries[0]
-        enc = self.enc_var.get()
-        if entry.encrypted and enc == "none":
-            messagebox.showwarning(
-                "这条是加密的",
-                "此条目已加密。请先在“加密方式”中选对方案再预览。\n"
-                "krkrxp3 只支持 neko_vol0 / neko_vol1 系列；"
-                "游戏专用方案（如 CxEncryption）请用“GARbro 解包…”导出后用外部程序查看。",
-            )
-            return
-        try:
-            data = xp3.read_entry_data(
-                self.archive_path, entry, encryption=enc,
-                descramble=self.descramble_var.get(),
-            )
-        except Exception as exc:
-            messagebox.showerror("预览失败", str(exc))
-            self._log(f"预览失败 {entry.path}: {exc}")
-            return
+        if self.archive_mode == "garbro":
+            try:
+                data = self._gar_extract_entry_bytes(entry)
+            except Exception as exc:
+                messagebox.showerror("预览失败", str(exc))
+                self._log(f"预览失败 {entry.path}: {exc}")
+                return
+        else:
+            enc = self.enc_var.get()
+            if entry.encrypted and enc == "none":
+                messagebox.showwarning(
+                    "这条是加密的",
+                    "此条目已加密。请先在“加密方式”中选对方案再预览。\n"
+                    "krkrxp3 只支持 neko_vol0 / neko_vol1 系列；"
+                    "游戏专用方案（如 CxEncryption）请用“GARbro 解包…”导出后用外部程序查看。",
+                )
+                return
+            try:
+                data = xp3.read_entry_data(
+                    self.archive_path, entry, encryption=enc,
+                    descramble=self.descramble_var.get(),
+                )
+            except Exception as exc:
+                messagebox.showerror("预览失败", str(exc))
+                self._log(f"预览失败 {entry.path}: {exc}")
+                return
         win = PreviewWindow(self.root, entry, data)
         self._preview_windows.append(win)
         self._preview_windows = [w for w in self._preview_windows if w.winfo_exists()]
@@ -1150,7 +1405,7 @@ class KrkrXP3Manager:
     # ---------------------------------------------------------------- export
     def export_csv(self):
         if not self.archive_path:
-            messagebox.showinfo("导出清单", "请先打开一个 XP3 归档。")
+            messagebox.showinfo("导出清单", "请先打开一个归档。")
             return
         f = filedialog.asksaveasfilename(
             parent=self.root,
@@ -1168,8 +1423,10 @@ class KrkrXP3Manager:
                 w.writerow(["index", "path", "uncompressed_size", "compressed_size",
                             "encrypted", "timestamp_ms", "adler32"])
                 for e in self.safe_entries:
+                    adler = getattr(e, "adler32", None)
                     w.writerow([e.index, e.path, e.uncompressed_size, e.compressed_size,
-                                int(e.encrypted), e.timestamp_ms, f"{e.adler32:08x}"])
+                                int(e.encrypted), e.timestamp_ms,
+                                f"{adler:08x}" if adler is not None else ""])
         except OSError as exc:
             messagebox.showerror("导出失败", str(exc))
             return
@@ -1209,11 +1466,34 @@ class KrkrXP3Manager:
             return None
         return p
 
+    def _write_gar_entries_file(self, entries) -> Path | None:
+        try:
+            fd, tmp = tempfile.mkstemp(prefix="krkrxp3_gar_", suffix=".txt")
+            os.close(fd)
+            p = Path(tmp)
+            p.write_text("\n".join(e.path for e in entries), encoding="utf-8")
+            return p
+        except OSError as exc:
+            messagebox.showerror("无法创建临时清单", str(exc))
+            return None
+
     def extract_all(self):
         if self._busy:
             return
         if not self.archive_path:
-            messagebox.showinfo("解包全部", "请先打开一个 XP3 归档。")
+            messagebox.showinfo("解包全部", "请先打开一个归档。")
+            return
+        if self.archive_mode == "garbro":
+            out = self._ask_output_dir()
+            if out is None:
+                return
+            self._gar_entries_file = None
+            args = [
+                str(GARBRO_BRIDGE), "--engine", str(GARBRO_DIR),
+                "extract", str(self.archive_path), str(out), "",
+            ]
+            self._log("GARbro 通用模式解包全部条目。")
+            self._start_cli(args, "GARbro 解包全部", "gar_generic_extract", out)
             return
         enc = self.enc_var.get()
         if self.encrypted_count and enc == "none":
@@ -1238,11 +1518,26 @@ class KrkrXP3Manager:
         if self._busy:
             return
         if not self.archive_path:
-            messagebox.showinfo("解包选中", "请先打开一个 XP3 归档。")
+            messagebox.showinfo("解包选中", "请先打开一个归档。")
             return
         entries = self._selected_entries()
         if not entries:
             messagebox.showinfo("解包选中", "请先在右侧选中要解包的文件或文件夹。")
+            return
+        if self.archive_mode == "garbro":
+            out = self._ask_output_dir()
+            if out is None:
+                return
+            entries_file = self._write_gar_entries_file(entries)
+            if entries_file is None:
+                return
+            self._gar_entries_file = entries_file
+            args = [
+                str(GARBRO_BRIDGE), "--engine", str(GARBRO_DIR),
+                "extract", str(self.archive_path), str(out), "", str(entries_file),
+            ]
+            self._log(f"GARbro 通用模式解包选中的 {len(entries):,} 个条目。")
+            self._start_cli(args, "GARbro 解包选中", "gar_generic_extract", out)
             return
         enc = self.enc_var.get()
         enc_count = sum(1 for e in entries if e.encrypted)
@@ -1486,7 +1781,15 @@ class KrkrXP3Manager:
         if self._busy:
             return
         if not self.archive_path:
-            messagebox.showinfo("GARbro 解包", "请先打开一个 XP3 归档。")
+            messagebox.showinfo("GARbro 解包", "请先打开一个归档。")
+            return
+        if self.archive_mode == "garbro":
+            messagebox.showinfo(
+                "GARbro 通用归档",
+                "当前打开的是 GARbro 通用归档（非 XP3 专用加密流程）。\n\n"
+                "直接使用“解包选中…”或“解包全部…”即可，GARbro 会自动识别格式；"
+                "“GARbro 方案库”只用于 XP3 的游戏专用加密方案。",
+            )
             return
         if not self._garbro_ready():
             return
@@ -1627,7 +1930,7 @@ class KrkrXP3Manager:
             self._gar_entries_file = None
         if rc == 0:
             self._log(f"{title}完成（退出码 0）。")
-            if kind in ("extract", "gar_extract"):
+            if kind in ("extract", "gar_extract", "gar_generic_extract"):
                 self._set_status(f"解包完成：{target}")
                 if messagebox.askyesno(
                     "解包完成",
@@ -1646,7 +1949,7 @@ class KrkrXP3Manager:
                 else:
                     messagebox.showwarning("打包结果异常", "krkrxp3 退出码为 0，但没有找到输出文件。")
         else:
-            if kind == "gar_extract" and self._cli_files > 0:
+            if kind in ("gar_extract", "gar_generic_extract") and self._cli_files > 0:
                 self._log(f"{title}部分完成：成功 {self._cli_files:,}，失败 {self._cli_errors:,}。")
                 self._set_status(
                     f"GARbro 解包部分完成：{self._cli_files:,} 个成功，{self._cli_errors:,} 个失败"
@@ -1668,6 +1971,8 @@ class KrkrXP3Manager:
                 msg += "\n常见原因：加密方式不匹配，或使用了 krkrxp3 不支持的游戏专用加密（可换 GARbro）。"
             elif kind == "gar_extract":
                 msg += "\n常见原因：加密方案与这个游戏不匹配，或归档不是 GARbro 能识别的 XP3。"
+            elif kind == "gar_generic_extract":
+                msg += "\n常见原因：该归档使用了 GARbro 无法自动处理的加密/压缩方式，或归档已损坏。"
             messagebox.showerror(title + "失败", msg)
 
     def start_repack(self, src: Path, out: Path, enc: str,
@@ -1774,9 +2079,10 @@ class KrkrXP3Manager:
     def show_about(self):
         messagebox.showinfo(
             "关于 KiriKiri 工坊",
-            "KiriKiri 工坊 · XP3 文件管理器 2.1\n\n"
+            "KiriKiri 工坊 2.2\n\n"
             "一体式本地 KiriKiri 工具箱：\n"
-            "• XP3 文件管理：浏览、预览、解包、重打包（KrkrXP3 后端）\n"
+            "• 归档浏览：直接选择文件 / 文件夹，支持 XP3 与 GARbro 识别的 ZIP、7z 等归档\n"
+            "• 归档管理：浏览、预览、解包、重打包（XP3 用 KrkrXP3 后端）\n"
             "• GARbro 方案库：951 条 XP3 方案、53 种算法，可按类型筛选并自动探测\n"
             "• BlueKiri 文本工具：文本拆分 / 读取 / 回填（独立交互窗口）\n\n"
             "界面：主功能按钮已全部整合到主窗口顶栏；无需命令行操作。\n"
@@ -1813,7 +2119,7 @@ def main():
     # Optional: allow "python krkrxp3_manager.py some.xp3" (or a file association).
     if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():
         arg = Path(sys.argv[1]).resolve()
-        root.after(200, lambda: app.open_archive(arg))
+        root.after(200, lambda: app.open_any_file(arg))
     root.mainloop()
 
 
