@@ -34,13 +34,24 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import xp3_format as xp3
+import bluekiri_gui
 
-KRKRXP3_EXE = Path(os.environ.get("KRKRXP3_EXE", str(HERE.parent / "krkrxp3.exe")))
-GARBRO_DIR = Path(os.environ.get("GARBRO_DIR", str(HERE.parents[1] / "GARbro")))
-GARBRO_BRIDGE = Path(os.environ.get(
-    "GARBRO_BRIDGE", str(HERE.parents[1] / "garbro-bridge" / "garbro_bridge.exe")
+_FROZEN = bool(getattr(sys, "frozen", False))
+TOOLS_ROOT = Path(getattr(sys, "_MEIPASS", HERE.parents[1])) if _FROZEN else HERE.parents[1]
+
+KRKRXP3_EXE = Path(os.environ.get(
+    "KRKRXP3_EXE", str(TOOLS_ROOT / "krkrxp3" / "krkrxp3.exe")
 ))
-DEFAULT_START = HERE.parent if HERE.parent.is_dir() else Path.home()
+GARBRO_DIR = Path(os.environ.get("GARBRO_DIR", str(TOOLS_ROOT / "GARbro")))
+GARBRO_BRIDGE = Path(os.environ.get(
+    "GARBRO_BRIDGE", str(TOOLS_ROOT / "garbro-bridge" / "garbro_bridge.exe")
+))
+GUIDE_PATH = TOOLS_ROOT / "工具使用说明.md"
+ICON_PATH = (Path(sys._MEIPASS) / "kirikiri.ico") if _FROZEN else (HERE / "kirikiri.ico")
+if _FROZEN:
+    DEFAULT_START = Path(sys.executable).resolve().parent
+else:
+    DEFAULT_START = HERE.parent if HERE.parent.is_dir() else Path.home()
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 TEXT_PREVIEW_EXTS = {
@@ -448,170 +459,6 @@ class GarSchemeDialog(tk.Toplevel):
         self.destroy()
 
 
-class BlueKiriConsole(tk.Toplevel):
-    """Embedded terminal for BlueKiri's text split / TL insert tools.
-
-    Menu 1/2 (XP3 extract/repack) now use krkrxp3; the remaining menu items
-    (split text, TL read/reinsert, etc.) are still driven by BlueKiri's own
-    interactive script.  This keeps that flow inside the toolkit instead of
-    flashing a separate console window.
-    """
-
-    def __init__(self, app: "KrkrXP3Manager"):
-        super().__init__(app.root)
-        self.app = app
-        self.C = app.colors
-        self._proc: subprocess.Popen | None = None
-        self._q: queue.Queue = queue.Queue()
-        self._reader_thread: threading.Thread | None = None
-        self._script = HERE.parent.parent / "BlueKiri" / "blueKiri.py"
-        self.title("BlueKiri 文本工具 · KiriKiri 工坊")
-        self.geometry("940x600")
-        self.minsize(680, 400)
-        self.configure(bg=self.C["bg"])
-        self.transient(app.root)
-
-        C = self.C
-        top = tk.Frame(self, bg=C["bg"])
-        top.pack(fill="x", padx=14, pady=(12, 4))
-        tk.Label(top, text="BlueKiri 文本工具", bg=C["bg"], fg=C["text"],
-                 font=("Microsoft YaHei UI", 13, "bold")).pack(side="left")
-        tk.Label(top, text="  文本拆分 / 读取 / 回填 · 菜单 1、2 已改用 KrkrXP3 引擎",
-                 bg=C["bg"], fg=C["muted"], font=("Microsoft YaHei UI", 9)).pack(side="left")
-        tk.Label(top, text="FILTER TEXT WORKSHOP", bg=C["bg"], fg=C["accent"],
-                 font=("Segoe UI", 7, "bold")).pack(side="right")
-
-        body = tk.Frame(self, bg=C["card"], highlightthickness=1, highlightbackground=C["border"])
-        body.pack(fill="both", expand=True, padx=14, pady=(4, 8))
-        self.text = tk.Text(body, bg="#08111e", fg="#cfe2f5", insertbackground=C["text"],
-                            selectbackground=C["sel"], font=("Consolas", 10), relief="flat",
-                            bd=0, wrap="word", padx=10, pady=8, state="disabled")
-        sb = ttk.Scrollbar(body, orient="vertical", command=self.text.yview)
-        self.text.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        self.text.pack(side="left", fill="both", expand=True)
-
-        input_row = tk.Frame(self, bg=C["bg"])
-        input_row.pack(fill="x", padx=14, pady=(0, 4))
-        tk.Label(input_row, text="›", bg=C["bg"], fg=C["accent"],
-                 font=("Consolas", 18, "bold")).pack(side="left", padx=(2, 6))
-        self.entry = ttk.Entry(input_row)
-        self.entry.pack(side="left", fill="x", expand=True, padx=(0, 6), pady=4)
-        self.entry.bind("<Return>", lambda _e: self._send())
-        ttk.Button(input_row, text="发送", style="Accent.TButton", command=self._send).pack(side="left", padx=(0, 4))
-        ttk.Button(input_row, text="重新启动", style="Tool.TButton", command=self._restart).pack(side="left", padx=(0, 4))
-        ttk.Button(input_row, text="关闭", style="Tool.TButton", command=self._on_close).pack(side="left")
-
-        tk.Label(self, text="输入 BlueKiri 菜单编号或参数后回车。关闭窗口会结束后台 Python 进程；不会改动原归档。",
-                 bg=C["bg"], fg=C["muted"], font=("Microsoft YaHei UI", 8)).pack(anchor="w", padx=16, pady=(0, 10))
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.after(100, self._start)
-        self.after(80, self._poll)
-        self.entry.focus_set()
-
-    def _append(self, text: str):
-        try:
-            self.text.configure(state="normal")
-            self.text.insert("end", text)
-            self.text.see("end")
-            self.text.configure(state="disabled")
-        except tk.TclError:
-            pass
-
-    def _start(self):
-        if not self._script.is_file():
-            self._append(f"[无法启动] 找不到 {self._script}\n")
-            return
-        env = os.environ.copy()
-        env["PYTHONUTF8"] = "1"
-        env["PYTHONIOENCODING"] = "utf-8"
-        try:
-            self._proc = subprocess.Popen(
-                [sys.executable, "-u", str(self._script)],
-                cwd=str(self._script.parent),
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding="utf-8", errors="replace", bufsize=0,
-                env=env, creationflags=NO_WINDOW,
-            )
-        except Exception as exc:
-            self._append(f"[无法启动 BlueKiri] {exc}\n")
-            self._proc = None
-            return
-
-        def reader():
-            try:
-                assert self._proc is not None and self._proc.stdout is not None
-                while True:
-                    ch = self._proc.stdout.read(1)
-                    if not ch:
-                        break
-                    self._q.put(ch)
-            except Exception as exc:
-                self._q.put(f"\n[读取异常] {exc}\n")
-            finally:
-                self._q.put(None)
-
-        self._reader_thread = threading.Thread(target=reader, daemon=True)
-        self._reader_thread.start()
-
-    def _poll(self):
-        try:
-            while True:
-                it = self._q.get_nowait()
-                if it is None:
-                    if self._proc is not None:
-                        self._append("\n[BlueKiri 已退出]\n")
-                    self._proc = None
-                    continue
-                self._append(it)
-        except queue.Empty:
-            pass
-        try:
-            self.after(80, self._poll)
-        except tk.TclError:
-            pass
-
-    def _send(self):
-        if self._proc is None or self._proc.poll() is not None:
-            messagebox.showinfo("BlueKiri 已退出", "文本工具进程已结束，可点“重新启动”。", parent=self)
-            return
-        line = self.entry.get()
-        self.entry.delete(0, "end")
-        try:
-            assert self._proc.stdin is not None
-            self._proc.stdin.write(line + "\n")
-            self._proc.stdin.flush()
-            self._append("\n> " + line + "\n")
-        except Exception as exc:
-            self._append(f"\n[发送失败] {exc}\n")
-            messagebox.showerror("发送失败", str(exc), parent=self)
-
-    def _restart(self):
-        self._kill_proc()
-        self._append("\n[重新启动 BlueKiri…]\n")
-        self._start()
-        self.entry.focus_set()
-
-    def _kill_proc(self):
-        if self._proc is not None and self._proc.poll() is None:
-            try:
-                self._proc.terminate()
-                try:
-                    self._proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    self._proc.kill()
-            except Exception:
-                pass
-        self._proc = None
-
-    def _on_close(self):
-        self._kill_proc()
-        try:
-            self.destroy()
-        except tk.TclError:
-            pass
-
-
 class KrkrXP3Manager:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -635,6 +482,7 @@ class KrkrXP3Manager:
         self._active_filter = ""
         self._gar_schemes: list[tuple[str, str]] | None = None
         self._gar_entries_file: Path | None = None
+        self._bluekiri_window = None
 
         self.path_var = tk.StringVar(value=str(self.local_dir))
         self.local_title_var = tk.StringVar(value="")
@@ -646,7 +494,6 @@ class KrkrXP3Manager:
         self.status_var = tk.StringVar(value="就绪")
 
         self._build_style()
-        self._build_menu()
         self._build_ui()
         self._bind_shortcuts()
         self.root.after(80, self._drain_events)
@@ -734,6 +581,13 @@ class KrkrXP3Manager:
                                  bordercolor=C["panel"], arrowcolor=C["muted"])
             self.style.configure("Horizontal.TScrollbar", background=C["card2"], troughcolor=C["panel"],
                                  bordercolor=C["panel"], arrowcolor=C["muted"])
+            self.style.configure("BK.TNotebook", background=C["bg"], borderwidth=0,
+                                 tabmargins=(0, 0, 0, 0))
+            self.style.configure("BK.TNotebook.Tab", background=C["panel"], foreground=C["muted"],
+                                 padding=(14, 7), borderwidth=0, font=body_font)
+            self.style.map("BK.TNotebook.Tab",
+                           background=[("selected", C["card2"]), ("active", C["hover"])],
+                           foreground=[("selected", C["accent"])])
             self.root.option_add("*TCombobox*Listbox.background", C["panel"])
             self.root.option_add("*TCombobox*Listbox.foreground", C["text"])
             self.root.option_add("*TCombobox*Listbox.selectBackground", C["sel"])
@@ -741,115 +595,69 @@ class KrkrXP3Manager:
         except tk.TclError:
             pass
 
-    def _build_menu(self):
-        C = self.colors
-
-        def menu():
-            return tk.Menu(
-                self.root, tearoff=False, bg=C["panel"], fg=C["text"],
-                activebackground=C["accent"], activeforeground="#06131e",
-                disabledforeground="#53657c", bd=0, relief="flat",
-                font=("Microsoft YaHei UI", 9),
-            )
-
-        menubar = tk.Menu(
-            self.root, tearoff=False, bg=C["side"], fg=C["text"],
-            activebackground=C["accent"], activeforeground="#06131e",
-            bd=0, relief="flat", font=("Microsoft YaHei UI", 9),
-        )
-        fm = menu()
-        fm.add_command(label="打开 XP3 文件…", accelerator="Ctrl+O", command=self.choose_archive)
-        fm.add_command(label="重新打包为 XP3…", command=self.open_repack_dialog)
-        fm.add_command(label="GARbro 解包（选择加密方案）…", command=self.garbro_extract)
-        fm.add_separator()
-        fm.add_command(label="导出当前清单为 CSV…", command=self.export_csv)
-        fm.add_separator()
-        fm.add_command(label="退出", command=self._on_close)
-        menubar.add_cascade(label="文件", menu=fm)
-
-        tm = menu()
-        tm.add_command(label="GARbro 方案库解包…", command=self.garbro_extract)
-        tm.add_command(label="BlueKiri 文本工具…", command=self.open_bluekiri_console)
-        menubar.add_cascade(label="工具", menu=tm)
-
-        vm = menu()
-        vm.add_command(label="刷新本地目录", accelerator="F5", command=self.refresh_local)
-        vm.add_command(label="展开归档全部", command=lambda: self._set_all_open(True))
-        vm.add_command(label="折叠归档全部", command=lambda: self._set_all_open(False))
-        vm.add_command(label="清空筛选", command=self.clear_filter)
-        menubar.add_cascade(label="查看", menu=vm)
-
-        hm = menu()
-        hm.add_command(label="打开使用说明", command=self.open_guide)
-        hm.add_command(label="关于", command=self.show_about)
-        menubar.add_cascade(label="帮助", menu=hm)
-        self.root.config(menu=menubar)
-
     def _build_ui(self):
         C = self.colors
-        self.root.columnconfigure(0, weight=0)
-        self.root.columnconfigure(1, weight=1)
+        self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
 
-        # ------------------------------------------------------------ sidebar
-        side = tk.Frame(self.root, bg=C["side"], width=214)
-        side.grid(row=0, column=0, sticky="nsew")
-        side.grid_propagate(False)
-
-        brand = tk.Frame(side, bg=C["side"])
-        brand.pack(fill="x", padx=18, pady=(22, 0))
-        tk.Label(brand, text="KIRIKIRI", font=("Segoe UI", 21, "bold"),
-                 fg=C["accent"], bg=C["side"]).pack(anchor="w")
-        tk.Label(brand, text="T O O L B O X   /   X P 3", font=("Segoe UI", 7, "bold"),
-                 fg=C["muted"], bg=C["side"]).pack(anchor="w", pady=(2, 0))
-        tk.Frame(side, bg=C["border"], height=1).pack(fill="x", padx=18, pady=18)
-
-        def nav(text, command, active=False):
-            bg = C["accent"] if active else C["side"]
-            fg = "#06131e" if active else C["text"]
-            b = tk.Button(
-                side, text=text, command=command, anchor="w", justify="left",
-                bg=bg, fg=fg, activebackground=C["hover"], activeforeground=C["accent"],
-                bd=0, relief="flat", highlightthickness=0, padx=14, pady=9,
-                font=("Microsoft YaHei UI", 10, "bold" if active else "normal"),
-                cursor="hand2",
-            )
-            b.pack(fill="x", padx=10, pady=2)
-            if not active:
-                b.bind("<Enter>", lambda _e, w=b: w.configure(bg=C["hover"]))
-                b.bind("<Leave>", lambda _e, w=b: w.configure(bg=C["side"]))
-            return b
-
-        tk.Label(side, text="工作台", bg=C["side"], fg=C["muted"],
-                 font=("Microsoft YaHei UI", 8)).pack(anchor="w", padx=20, pady=(0, 6))
-        nav("▸  XP3 文件管理", lambda: None, active=True)
-        nav("◇  GARbro 方案库", self.garbro_extract)
-        nav("▣  BlueKiri 文本工具", self.open_bluekiri_console)
-        nav("↻  刷新本地目录", self.refresh_local)
-        tk.Frame(side, bg=C["border"], height=1).pack(fill="x", padx=18, pady=18)
-        tk.Label(side, text="说明", bg=C["side"], fg=C["muted"],
-                 font=("Microsoft YaHei UI", 8)).pack(anchor="w", padx=20, pady=(0, 6))
-        nav("？ 工具使用说明", self.open_guide)
-        nav("ⓘ 关于 KiriKiri 工坊", self.show_about)
-        tk.Label(side, text="v2.0  ·  LOCAL ONLY", bg=C["side"], fg="#48596f",
-                 font=("Segoe UI", 7)).pack(side="bottom", anchor="w", padx=20, pady=14)
-
-        # ------------------------------------------------------------ content
         content = tk.Frame(self.root, bg=C["bg"])
-        content.grid(row=0, column=1, sticky="nsew")
+        content.grid(row=0, column=0, sticky="nsew")
         content.columnconfigure(0, weight=1)
         content.rowconfigure(2, weight=1)
 
         hero = tk.Frame(content, bg=C["bg"])
-        hero.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 2))
-        tk.Frame(hero, bg=C["accent"], width=4, height=38).pack(side="left", padx=(0, 10))
-        ttl = tk.Frame(hero, bg=C["bg"])
+        hero.grid(row=0, column=0, sticky="ew", padx=18, pady=(10, 2))
+
+        # Top command bar: the four menu groups (File / Tools / View / Help)
+        # now live as visible buttons on the main window.
+        nav = tk.Frame(hero, bg=C["bg"])
+        nav.pack(fill="x", pady=(0, 10))
+        tk.Label(nav, text="KIRIKIRI", font=("Segoe UI", 17, "bold"),
+                 fg=C["accent"], bg=C["bg"]).pack(side="left", padx=(0, 8))
+        tk.Label(nav, text="TOOLBOX", font=("Segoe UI", 7, "bold"),
+                 fg=C["muted"], bg=C["bg"]).pack(side="left", padx=(0, 16))
+
+        def navbtn(text, command, active=False):
+            return tk.Button(
+                nav, text=text, command=command, bg=C["card2"] if active else C["panel"],
+                fg=C["accent"] if active else C["text"],
+                activebackground=C["accent"] if active else C["hover"],
+                activeforeground="#06131e" if active else C["accent"],
+                bd=0, relief="flat", highlightthickness=0, padx=12, pady=7,
+                font=("Microsoft YaHei UI", 9, "bold" if active else "normal"),
+                cursor="hand2",
+            )
+
+        for text, cmd, active in (
+            ("XP3 文件管理", lambda: None, True),
+            ("GARbro 方案库", self.garbro_extract, False),
+            ("BlueKiri 文本工具", self.open_bluekiri_tools, False),
+            ("刷新本地目录", self.refresh_local, False),
+        ):
+            b = navbtn(text, cmd, active)
+            b.pack(side="left", padx=(0, 5))
+            if not active:
+                b.bind("<Enter>", lambda _e, w=b: w.configure(bg=C["hover"]))
+                b.bind("<Leave>", lambda _e, w=b: w.configure(bg=C["panel"]))
+        tk.Button(nav, text="使用说明", command=self.open_guide, bg=C["panel"], fg=C["muted"],
+                  activebackground=C["hover"], activeforeground=C["accent"], bd=0,
+                  relief="flat", highlightthickness=0, padx=9, pady=7,
+                  font=("Microsoft YaHei UI", 9), cursor="hand2").pack(side="right")
+        tk.Button(nav, text="关于", command=self.show_about, bg=C["panel"], fg=C["muted"],
+                  activebackground=C["hover"], activeforeground=C["accent"], bd=0,
+                  relief="flat", highlightthickness=0, padx=9, pady=7,
+                  font=("Microsoft YaHei UI", 9), cursor="hand2").pack(side="right", padx=(0, 5))
+
+        titleline = tk.Frame(hero, bg=C["bg"])
+        titleline.pack(fill="x")
+        tk.Frame(titleline, bg=C["accent"], width=4, height=38).pack(side="left", padx=(0, 10))
+        ttl = tk.Frame(titleline, bg=C["bg"])
         ttl.pack(side="left")
         tk.Label(ttl, text="XP3 文件管理", font=("Microsoft YaHei UI", 20, "bold"),
                  fg=C["text"], bg=C["bg"]).pack(anchor="w")
         tk.Label(ttl, text="本地浏览  ·  归档索引  ·  解包 / 重打包  ·  GARbro 按类型解密",
                  fg=C["muted"], bg=C["bg"], font=("Microsoft YaHei UI", 9)).pack(anchor="w")
-        tk.Label(hero, text="PLAYNITE-INSPIRED  /  OFFLINE", fg="#5c7a96", bg=C["bg"],
+        tk.Label(titleline, text="PLAYNITE-INSPIRED  /  OFFLINE", fg="#5c7a96", bg=C["bg"],
                  font=("Segoe UI", 7, "bold")).pack(side="right", anchor="n", pady=(4, 0))
 
         # address bar
@@ -866,8 +674,6 @@ class KrkrXP3Manager:
                    command=self.go_parent).pack(side="left", padx=(0, 5), pady=6)
         ttk.Button(top, text="主目录", style="Tool.TButton",
                    command=lambda: self.navigate(Path.home())).pack(side="left", padx=(0, 5), pady=6)
-        ttk.Button(top, text="刷新", style="Tool.TButton",
-                   command=self.refresh_local).pack(side="left", padx=(0, 10), pady=6)
 
         # main split
         main = ttk.Panedwindow(content, orient=tk.HORIZONTAL)
@@ -910,12 +716,9 @@ class KrkrXP3Manager:
 
         lbtns = tk.Frame(left, bg=C["card"])
         lbtns.pack(fill="x", padx=10, pady=(2, 10))
-        b = ttk.Button(lbtns, text="打开为 XP3", style="Accent.TButton",
-                       command=self.open_selected_as_archive)
-        b.pack(side="left")
         b = ttk.Button(lbtns, text="打包此文件夹…", style="Tool.TButton",
                        command=lambda: self.open_repack_dialog(self.local_dir))
-        b.pack(side="left", padx=(6, 0))
+        b.pack(side="left")
         self._action_buttons.append(b)
         self.btn_pack_this = b
         ttk.Button(lbtns, text="选择 XP3…", style="Tool.TButton",
@@ -934,6 +737,11 @@ class KrkrXP3Manager:
                                            bg=C["card"], fg=C["muted"],
                                            font=("Microsoft YaHei UI", 8))
         self.archive_meta_label.pack(side="right")
+        for text, opened in (("折叠全部", False), ("展开全部", True)):
+            link = tk.Label(rhead, text=text, bg=C["card"], fg=C["accent"], cursor="hand2",
+                            font=("Microsoft YaHei UI", 8))
+            link.pack(side="right", padx=(0, 10))
+            link.bind("<Button-1>", lambda _e, o=opened: self._set_all_open(o))
         tk.Label(right, textvariable=self.archive_title_var, bg=C["card"], fg=C["muted"],
                  anchor="w", font=("Consolas", 8)).pack(fill="x", padx=12, pady=(2, 4))
 
@@ -990,7 +798,6 @@ class KrkrXP3Manager:
             ("预览", self.preview_selected, "Tool.TButton"),
             ("解包选中…", self.extract_selected, "Tool.TButton"),
             ("解包全部…", self.extract_all, "Tool.TButton"),
-            ("GARbro 解包…", self.garbro_extract, "Accent.TButton"),
             ("导出清单…", self.export_csv, "Tool.TButton"),
         ):
             b = ttk.Button(rbtns, text=text, command=cmd, style=st)
@@ -1160,17 +967,6 @@ class KrkrXP3Manager:
                 os.startfile(str(path))  # type: ignore[attr-defined]
             except OSError as exc:
                 messagebox.showerror("无法打开", str(exc))
-
-    def open_selected_as_archive(self):
-        sel = self.local_tree.selection()
-        if not sel:
-            messagebox.showinfo("打开为 XP3", "请先在左侧选中一个 XP3 文件。")
-            return
-        path = self.local_map.get(sel[0])
-        if path is None or path.is_dir():
-            messagebox.showinfo("打开为 XP3", "请选择一个 .xp3 文件。")
-            return
-        self.open_archive(path)
 
     def choose_archive(self):
         f = filedialog.askopenfilename(
@@ -1950,7 +1746,7 @@ class KrkrXP3Manager:
             pass
 
     def open_guide(self):
-        guide = HERE.parent.parent / "工具使用说明.md"
+        guide = GUIDE_PATH
         if guide.exists():
             try:
                 os.startfile(str(guide))
@@ -1959,31 +1755,31 @@ class KrkrXP3Manager:
                 pass
         messagebox.showinfo("使用说明", f"没有找到说明文件：\n{guide}")
 
-    def open_bluekiri_console(self):
-        """Open the embedded BlueKiri text-tool terminal (non-modal)."""
+    def open_bluekiri_tools(self):
+        """Open the interactive BlueKiri text-tool window (non-modal)."""
         win = getattr(self, "_bluekiri_window", None)
         if win is not None:
             try:
                 if win.winfo_exists():
                     win.deiconify()
                     win.lift()
-                    win.entry.focus_set()
                     return
             except tk.TclError:
                 pass
         try:
-            self._bluekiri_window = BlueKiriConsole(self)
+            self._bluekiri_window = bluekiri_gui.BlueKiriWindow(self.root, self)
         except Exception as exc:
             messagebox.showerror("BlueKiri 文本工具", f"无法打开文本工具窗口：\n{exc}")
 
     def show_about(self):
         messagebox.showinfo(
             "关于 KiriKiri 工坊",
-            "KiriKiri 工坊 · XP3 文件管理器 2.0\n\n"
-            "Playnite 风格本地 XP3 工作台：\n"
-            "• KrkrXP3：索引浏览 / 快速解包 / 重打包\n"
-            "• GARbro：951 条 XP3 方案、53 种算法，可按类型检索并自动探测\n"
-            "• BlueKiri：文本拆分 / 读取 / 回填（内嵌文本工具窗口）\n\n"
+            "KiriKiri 工坊 · XP3 文件管理器 2.1\n\n"
+            "一体式本地 KiriKiri 工具箱：\n"
+            "• XP3 文件管理：浏览、预览、解包、重打包（KrkrXP3 后端）\n"
+            "• GARbro 方案库：951 条 XP3 方案、53 种算法，可按类型筛选并自动探测\n"
+            "• BlueKiri 文本工具：文本拆分 / 读取 / 回填（独立交互窗口）\n\n"
+            "界面：主功能按钮已全部整合到主窗口顶栏；无需命令行操作。\n"
             "XP3 索引解析：xp3_format.py（按 krkrxp3 的 Go 实现移植）\n"
             "后端：DarlingGoose/krkrxp3 · GARbro-Mod 1.0.2.3 · BlueKiri 0.6\n\n"
             "本工具不会自动修改游戏目录；解包和打包都写入你选择的路径。",
@@ -1998,7 +1794,17 @@ class KrkrXP3Manager:
 
 
 def main():
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("KiriKiri.Toolbox.XP3")
+    except Exception:
+        pass
     root = tk.Tk()
+    if ICON_PATH.exists():
+        try:
+            root.iconbitmap(default=str(ICON_PATH))
+        except tk.TclError:
+            pass
     try:
         root.tk.call("tk", "scaling", 1.25)
     except tk.TclError:
