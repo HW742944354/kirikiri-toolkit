@@ -3,8 +3,9 @@
 """KiriKiri 工坊 · 归档文件管理器
 
 一个面向 KiriKiri XP3 与常见 GARbro 归档的 Tkinter 文件管理器：
-  - 左侧浏览本地文件夹（进入目录、选择文件/文件夹、双击打开归档）
+  - 左侧浏览本地文件夹（进入目录、选择文件/文件夹、单击归档即在右侧读取）
   - 右侧以目录树查看 XP3 或 ZIP 等通用归档，支持筛选 / 预览 / 解包选中 / 解包全部
+  - 左侧 Ctrl / Shift 多选 XP3，或点“批量解包 XP3…”多选文件，逐个解包到同名子文件夹
   - 把本地文件夹重新打包成 XP3（调用 krkrxp3.exe）
   - 导出当前清单为 CSV
 
@@ -65,6 +66,10 @@ ARCHIVE_PATTERNS = (
     "*.rpa *.nsa *.nsc"
 )
 ARCHIVE_EXTS = {tok.lstrip("*.").lower() for tok in ARCHIVE_PATTERNS.split()}
+# On a single click these are safe to try automatically.  Ambiguous extensions
+# (.dat/.bin/.ks/.scn/.exe) stay on the old double-click path: they may be
+# ordinary data, scripts or programs rather than archives.
+QUICK_OPEN_ARCHIVE_EXTS = ARCHIVE_EXTS - {"exe", "dat", "bin", "ks", "scn"}
 ARCHIVE_FILETYPES = [
     ("常见归档（XP3 / ZIP 等，也可选所有文件）", ARCHIVE_PATTERNS),
     ("所有文件（GARbro 自动识别）", "*.*"),
@@ -526,6 +531,8 @@ class KrkrXP3Manager:
         self._gar_schemes: list[tuple[str, str]] | None = None
         self._gar_entries_file: Path | None = None
         self._bluekiri_window = None
+        self._local_open_after: str | None = None
+        self._local_open_pending: Path | None = None
 
         self.path_var = tk.StringVar(value=str(self.local_dir))
         self.local_title_var = tk.StringVar(value="")
@@ -699,7 +706,7 @@ class KrkrXP3Manager:
         ttl.pack(side="left")
         tk.Label(ttl, text="归档文件管理", font=("Microsoft YaHei UI", 20, "bold"),
                  fg=C["text"], bg=C["bg"]).pack(anchor="w")
-        tk.Label(ttl, text="本地浏览  ·  XP3 / ZIP 等归档  ·  解包 / 重打包  ·  GARbro 自动识别与解密",
+        tk.Label(ttl, text="本地浏览  ·  单击归档即读取  ·  Ctrl / Shift 可多选 XP3 批量解包  ·  GARbro 自动识别",
                  fg=C["muted"], bg=C["bg"], font=("Microsoft YaHei UI", 9)).pack(anchor="w")
         tk.Label(titleline, text="PLAYNITE-INSPIRED  /  OFFLINE", fg="#5c7a96", bg=C["bg"],
                  font=("Segoe UI", 7, "bold")).pack(side="right", anchor="n", pady=(4, 0))
@@ -761,7 +768,7 @@ class KrkrXP3Manager:
         ltf.columnconfigure(0, weight=1)
         self.local_tree = ttk.Treeview(
             ltf, columns=("size", "kind", "mtime"), show="tree headings",
-            selectmode="browse", height=14,
+            selectmode="extended", height=14,
         )
         self.local_tree.heading("#0", text="名称")
         self.local_tree.heading("size", text="大小")
@@ -775,6 +782,7 @@ class KrkrXP3Manager:
         self.local_tree.configure(yscrollcommand=lys.set)
         self.local_tree.grid(row=0, column=0, sticky="nsew")
         lys.grid(row=0, column=1, sticky="ns")
+        self.local_tree.bind("<ButtonRelease-1>", self._on_local_click)
         self.local_tree.bind("<Double-1>", self._on_local_double)
         self.local_tree.bind("<Return>", self._on_local_enter)
 
@@ -809,7 +817,6 @@ class KrkrXP3Manager:
         ttk.Button(frow, text="清除", style="Tool.TButton", command=self.clear_filter).pack(side="left", padx=(4, 0))
 
         rtf = tk.Frame(right, bg=C["card"])
-        rtf.pack(fill="both", expand=True, padx=10, pady=(2, 4))
         rtf.rowconfigure(0, weight=1)
         rtf.columnconfigure(0, weight=1)
         self.archive_tree = ttk.Treeview(
@@ -836,7 +843,6 @@ class KrkrXP3Manager:
         self.archive_tree.bind("<Return>", self._on_archive_enter)
 
         opts = tk.Frame(right, bg=C["card"])
-        opts.pack(fill="x", padx=10, pady=(0, 2))
         tk.Label(opts, text="加密方式（解包 / 打包共用）", bg=C["card"], fg=C["muted"]).pack(side="left")
         self.enc_combo = ttk.Combobox(
             opts, textvariable=self.enc_var, values=xp3.ENCRYPTION_TYPES,
@@ -847,16 +853,22 @@ class KrkrXP3Manager:
                         variable=self.descramble_var).pack(side="left")
 
         rbtns = tk.Frame(right, bg=C["card"])
-        rbtns.pack(fill="x", padx=10, pady=(2, 10))
         for text, cmd, st in (
             ("预览", self.preview_selected, "Tool.TButton"),
             ("解包选中…", self.extract_selected, "Tool.TButton"),
             ("解包全部…", self.extract_all, "Tool.TButton"),
+            ("批量解包 XP3…", self.batch_extract_xp3, "Tool.TButton"),
             ("导出清单…", self.export_csv, "Tool.TButton"),
         ):
             b = ttk.Button(rbtns, text=text, command=cmd, style=st)
             b.pack(side="left", padx=(0, 5))
             self._action_buttons.append(b)
+        # Reserve the bottom action rows before the expanding tree gets its
+        # space.  Otherwise at the default 820px height the tree swallows the
+        # whole right card and the encryption / 预览 / 解包 buttons vanish.
+        rbtns.pack(side="bottom", fill="x", padx=10, pady=(2, 10))
+        opts.pack(side="bottom", fill="x", padx=10, pady=(0, 2))
+        rtf.pack(fill="both", expand=True, padx=10, pady=(2, 4))
 
         # bottom status + progress
         bottom = tk.Frame(content, bg=C["bg"])
@@ -931,6 +943,7 @@ class KrkrXP3Manager:
         if self._busy:
             self._set_status("当前有任务正在运行，请稍候再切换目录。")
             return
+        self._cancel_local_open_timer()
         try:
             p = Path(str(path).strip().strip('"')).expanduser()
             if not p.is_absolute():
@@ -996,7 +1009,53 @@ class KrkrXP3Manager:
         if parent != self.local_dir:
             self.navigate(parent)
 
+    def _cancel_local_open_timer(self):
+        if self._local_open_after is not None:
+            try:
+                self.root.after_cancel(self._local_open_after)
+            except tk.TclError:
+                pass
+        self._local_open_after = None
+        self._local_open_pending = None
+
+    def _on_local_click(self, event):
+        """Activate an archive in the right pane after a single click.
+
+        Ctrl / Shift clicks are for selecting several XP3 files for batch
+        extraction, so they must not replace the archive on the right.
+        """
+        if getattr(event, "state", 0) & 0x0005:
+            self._cancel_local_open_timer()
+            return
+        region = self.local_tree.identify_region(event.x, event.y)
+        iid = self.local_tree.identify_row(event.y)
+        path = self.local_map.get(iid) if iid else None
+        if region not in ("cell", "tree") or path is None:
+            self._cancel_local_open_timer()
+            return
+        if not path.is_file() or path.suffix.lower().lstrip(".") not in QUICK_OPEN_ARCHIVE_EXTS:
+            self._cancel_local_open_timer()
+            return
+        if self.archive_path == path:
+            return
+        if self._busy:
+            self._set_status("当前有任务正在运行，请稍候再自动读取归档。")
+            return
+        self._cancel_local_open_timer()
+        self._local_open_pending = path
+        self._local_open_after = self.root.after(140, self._open_pending_local_archive)
+
+    def _open_pending_local_archive(self):
+        path = self._local_open_pending
+        self._local_open_after = None
+        self._local_open_pending = None
+        if path is None or self._busy or self.archive_path == path:
+            return
+        self.open_any_file(path)
+
     def _on_local_double(self, event):
+        if getattr(event, "state", 0) & 0x0005:
+            return
         iid = self.local_tree.identify_row(event.y)
         if iid:
             self._open_local_path(self.local_map.get(iid))
@@ -1011,8 +1070,10 @@ class KrkrXP3Manager:
             return
         if path.is_dir():
             self.navigate(path)
-        elif path.suffix.lower() in ARCHIVE_EXTS:
-            self.open_any_file(path)
+        elif path.suffix.lower().lstrip(".") in ARCHIVE_EXTS:
+            self._cancel_local_open_timer()
+            if self.archive_path != path:
+                self.open_any_file(path)
         else:
             try:
                 os.startfile(str(path))  # type: ignore[attr-defined]
@@ -1607,6 +1668,259 @@ class KrkrXP3Manager:
                 except OSError:
                     pass
 
+    # ------------------------------------------------------ batch XP3 extract
+    def batch_extract_xp3(self):
+        """Extract several XP3 files, each into an identically named folder."""
+        if self._busy:
+            return
+        if not self._check_exe():
+            return
+
+        selected: list[Path] = []
+        seen: set[str] = set()
+        for iid in self.local_tree.selection():
+            p = self.local_map.get(iid)
+            if p is None or not p.is_file() or p.suffix.lower() != ".xp3":
+                continue
+            p = p.resolve()
+            key = os.path.normcase(str(p))
+            if key not in seen:
+                seen.add(key)
+                selected.append(p)
+        if len(selected) >= 2:
+            archives = selected
+        else:
+            initial = self.local_dir if self.local_dir.is_dir() else HERE
+            picked = filedialog.askopenfilenames(
+                parent=self.root,
+                title="选择要批量解包的 XP3 文件（可按住 Ctrl / Shift 多选）",
+                initialdir=str(initial),
+                filetypes=[("XP3 归档", "*.xp3"), ("所有文件", "*.*")],
+            )
+            if not picked:
+                return
+            archives = []
+            for f in picked:
+                p = Path(f).expanduser().resolve()
+                if p.suffix.lower() != ".xp3":
+                    messagebox.showwarning(
+                        "只能批量解包 XP3",
+                        f"批量解包只处理 .xp3 文件：\n{p.name}\n\n"
+                        "请重新选择 .xp3；其他格式可用“选择文件…”在左侧/右侧打开。",
+                        parent=self.root,
+                    )
+                    return
+                key = os.path.normcase(str(p))
+                if key not in seen:
+                    seen.add(key)
+                    archives.append(p)
+        if not archives:
+            return
+        missing = [p.name for p in archives if not p.is_file()]
+        if missing:
+            messagebox.showerror(
+                "文件不存在",
+                "以下文件已不在原位置：\n" + "\n".join(missing),
+                parent=self.root,
+            )
+            return
+
+        out = filedialog.askdirectory(
+            parent=self.root,
+            title="选择批量解包的输出文件夹（每个 XP3 会生成一个同名子文件夹）",
+            initialdir=str(self.local_dir),
+        )
+        if not out:
+            self._set_status("已取消批量解包。")
+            return
+        out_root = Path(out).expanduser().resolve()
+
+        jobs: list[tuple[Path, Path]] = []
+        dest_owner: dict[str, Path] = {}
+        for arc in archives:
+            folder_name = arc.stem.rstrip(" .") or arc.stem
+            dest = out_root / folder_name
+            key = os.path.normcase(str(dest))
+            if key in dest_owner:
+                messagebox.showerror(
+                    "同名子文件夹冲突",
+                    f"这两个 XP3 会解包到同一个子文件夹：\n{arc.name}、{dest_owner[key].name}\n\n"
+                    "请分批解包，或先重命名其中一个 XP3。",
+                    parent=self.root,
+                )
+                return
+            dest_owner[key] = arc
+            if dest.exists() and not dest.is_dir():
+                messagebox.showerror(
+                    "输出路径冲突",
+                    f"需要创建名为“{folder_name}”的子文件夹，但那里已有一个同名文件：\n{dest}\n\n"
+                    "请先改名或换一个输出文件夹。",
+                    parent=self.root,
+                )
+                return
+            jobs.append((arc, dest))
+
+        occupied = [dest for _arc, dest in jobs if dest.is_dir() and any(dest.iterdir())]
+        if occupied:
+            shown = "\n".join(f"• {d.name}" for d in occupied[:8])
+            if len(occupied) > 8:
+                shown += f"\n…另有 {len(occupied) - 8} 个"
+            if not messagebox.askyesno(
+                "同名子文件夹已存在",
+                f"以下输出子文件夹已经存在且非空：\n{shown}\n\n"
+                "继续解包会覆盖同名文件，其他旧文件会保留。要接着解包吗？",
+                icon="warning",
+                parent=self.root,
+            ):
+                self._set_status("已取消批量解包。")
+                return
+
+        enc = self.enc_var.get()
+        prepared: list[tuple[Path, Path, str]] = []
+        encrypted_jobs: list[tuple[Path, int]] = []
+        for arc, dest in jobs:
+            n_enc = 0
+            try:
+                parsed = xp3.parse_xp3_index(arc)
+                safe, _hidden = xp3.safe_entries(parsed)
+                n_enc = sum(1 for e in safe if e.encrypted)
+            except Exception as exc:
+                self._log(f"[批量] 预读 {arc.name} 索引失败：{exc}")
+            if n_enc:
+                encrypted_jobs.append((arc, n_enc))
+                prepared.append((arc, dest, enc))
+            else:
+                prepared.append((arc, dest, "none"))
+        if encrypted_jobs and enc == "none":
+            shown = "\n".join(f"• {a.name}（{c} 个加密条目）" for a, c in encrypted_jobs[:8])
+            if len(encrypted_jobs) > 8:
+                shown += f"\n…另有 {len(encrypted_jobs) - 8} 个"
+            messagebox.showwarning(
+                "有加密的 XP3",
+                "以下归档含加密条目：\n" + shown + "\n\n"
+                "请先在右下角“加密方式”里选择正确方案（如 neko_vol0 / neko_vol1），再点“批量解包 XP3…”。\n"
+                "若都不适用（如游戏的 CxEncryption），请逐个打开后用“GARbro 方案库”处理。",
+                parent=self.root,
+            )
+            self._set_status("批量解包取消：请先选择加密方式。")
+            return
+
+        self._start_batch_xp3(prepared, out_root)
+
+    def _start_batch_xp3(self, jobs: list[tuple[Path, Path, str]], out_root: Path):
+        self._set_busy(True)
+        self.progress.configure(mode="indeterminate")
+        self.progress.start(12)
+        self._set_status(f"正在批量解包 {len(jobs)} 个 XP3…")
+        descramble = self.descramble_var.get()
+        self._log(f"批量解包开始：{len(jobs)} 个 XP3 → {out_root}")
+        self._log("输出规则：每个 XP3 写入与原文件同名的子文件夹（例如 data.xp3 → data\\）。")
+
+        def worker():
+            results: list[tuple[Path, Path, int, int]] = []
+            for idx, (arc, dest, enc) in enumerate(jobs, 1):
+                self._events.put(
+                    lambda i=idx, n=len(jobs), p=arc, d=dest:
+                    self._on_batch_job_start(i, n, p, d)
+                )
+                args = [str(KRKRXP3_EXE), "-m", "extract", "-e", enc]
+                if descramble:
+                    args.append("--descramble")
+                args += [str(arc), str(dest)]
+                files = 0
+                rc = -1
+                try:
+                    dest.mkdir(parents=True, exist_ok=True)
+                    proc = subprocess.Popen(
+                        args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        text=True, encoding="utf-8", errors="replace",
+                        bufsize=1, creationflags=NO_WINDOW,
+                    )
+                    assert proc.stdout is not None
+                    for raw in proc.stdout:
+                        line = raw.rstrip("\r\n")
+                        if not line:
+                            continue
+                        if "extracted file" in line:
+                            files += 1
+                            if files == 1 or files % 25 == 0:
+                                self._events.put(
+                                    lambda i=idx, n=len(jobs), a=arc, f=files:
+                                    self._on_batch_file_progress(i, n, a, f)
+                                )
+                        else:
+                            self._events.put(lambda line=line: self._append_log("  " + line))
+                    rc = proc.wait()
+                except Exception as exc:
+                    self._events.put(
+                        lambda a=arc, exc=exc: self._append_log(f"[批量] {a.name} 启动失败：{exc}")
+                    )
+                    rc = -1
+                results.append((arc, dest, rc, files))
+                self._events.put(
+                    lambda i=idx, n=len(jobs), a=arc, r=rc, f=files:
+                    self._on_batch_job_done(i, n, a, r, f)
+                )
+            self._events.put(lambda: self._finish_batch_xp3(results, out_root))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_batch_job_start(self, index, total, arc, dest):
+        self._set_status(f"正在批量解包 {index}/{total}：{arc.name} → {dest.name}\\ …")
+        self._log(f"[批量 {index}/{total}] 开始解包 {arc}（输出：{dest}）")
+
+    def _on_batch_file_progress(self, index, total, arc, files):
+        self._set_status(f"正在批量解包 {index}/{total}：{arc.name}（已写出 {files:,} 个文件）")
+
+    def _on_batch_job_done(self, index, total, arc, rc, files):
+        if rc == 0:
+            self._log(f"[批量 {index}/{total}] {arc.name} 完成：写出 {files:,} 个文件。")
+        else:
+            self._log(f"[批量 {index}/{total}] {arc.name} 失败（退出码 {rc}）：写出 {files:,} 个文件。")
+
+    def _finish_batch_xp3(self, results, out_root: Path):
+        self.progress.stop()
+        self.progress.configure(mode="determinate", value=0)
+        self._set_busy(False)
+        ok = [r for r in results if r[2] == 0]
+        failed = [r for r in results if r[2] != 0]
+        total_files = sum(r[3] for r in results)
+        self._log(
+            f"批量解包结束：成功 {len(ok)}/{len(results)} 个归档，"
+            f"共写出 {total_files:,} 个文件 → {out_root}"
+        )
+        for arc, dest, rc, files in failed:
+            self._log(f"  [失败] {arc}（退出码 {rc}，写出 {files:,} 个）→ {dest}")
+        lines = []
+        for arc, dest, rc, files in results:
+            if rc == 0:
+                lines.append(f"✓ {arc.name} → {dest.name}\\（{files:,} 个文件）")
+            else:
+                lines.append(f"✗ {arc.name}（退出码 {rc}，已写出 {files:,} 个）")
+        shown = lines[:14]
+        if len(lines) > 14:
+            shown.append(f"…另有 {len(lines) - 14} 个，详见运行日志。")
+        if failed:
+            self._set_status(f"批量解包完成：成功 {len(ok)} 个，失败 {len(failed)} 个")
+        else:
+            self._set_status(f"批量解包完成：{len(ok)} 个归档 → {out_root}")
+        message = (
+            f"共处理 {len(results)} 个 XP3：成功 {len(ok)} 个，失败 {len(failed)} 个，"
+            f"累计写出 {total_files:,} 个文件。\n输出位置：\n{out_root}\n\n"
+            + "\n".join(shown)
+            + "\n\n是否打开输出文件夹？"
+        )
+        if messagebox.askyesno(
+            "批量解包完成" if not failed else "批量解包完成（有失败）",
+            message,
+            icon="warning" if failed else "info",
+            parent=self.root,
+        ):
+            try:
+                os.startfile(str(out_root))
+            except OSError:
+                pass
+
     # ------------------------------------------------------------- GARbro
     def _garbro_ready(self) -> bool:
         if not GARBRO_BRIDGE.is_file():
@@ -2079,10 +2393,11 @@ class KrkrXP3Manager:
     def show_about(self):
         messagebox.showinfo(
             "关于 KiriKiri 工坊",
-            "KiriKiri 工坊 2.2\n\n"
+            "KiriKiri 工坊 2.3\n\n"
             "一体式本地 KiriKiri 工具箱：\n"
-            "• 归档浏览：直接选择文件 / 文件夹，支持 XP3 与 GARbro 识别的 ZIP、7z 等归档\n"
-            "• 归档管理：浏览、预览、解包、重打包（XP3 用 KrkrXP3 后端）\n"
+            "• 归档浏览：左侧单击 XP3 / ZIP 等归档即在右侧读取目录；也支持直接选文件 / 文件夹\n"
+            "• 归档管理：浏览、预览、解包、重打包；支持一次多选并批量解包多个 XP3，\n"
+            "  每个归档写入与其原文件同名的子文件夹\n"
             "• GARbro 方案库：951 条 XP3 方案、53 种算法，可按类型筛选并自动探测\n"
             "• BlueKiri 文本工具：文本拆分 / 读取 / 回填（独立交互窗口）\n\n"
             "界面：主功能按钮已全部整合到主窗口顶栏；无需命令行操作。\n"
