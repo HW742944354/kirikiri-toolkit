@@ -1,0 +1,13 @@
+# Python bytecode
+__pycache__/
+*.py[cod]
+*.pyd
+
+# Local/log/temp files
+*.log
+*.tmp
+*.bak
+*.lnk
+Thumbs.db
+.DS_Store
+desktop.ini
