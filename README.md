@@ -4,6 +4,19 @@ KiriKiri 游戏资源与翻译工具集：**KiriKiri 工坊（归档文件管理
 
 本仓库主要服务 Windows。所有解包、打包都写入你指定的目录，不会自动修改游戏原目录。
 
+## 开源引用与致谢
+
+本项目是个人非盈利性的学习与技术交流作品，**不销售软件、不收取授权费用，也不以本项目名义接受商业赞助**。KiriKiri 工坊的实现离不开以下由社区无偿维护的开源项目（**三款工具与 LunaTranslator**），谨向原作者和所有贡献者致以诚挚感谢：
+
+| 项目 | 作者 / 上游 | 许可 | 在本项目中的借鉴与使用 |
+|---|---|---|---|
+| [GARbro](https://github.com/morkt/GARbro) / [GARbro-Mod](https://github.com/crskycode/GARbro) | morkt / crskycode | MIT | 归档格式识别与 XP3 加密方案引擎；内置其 Windows 发布版，`garbro-bridge/` 调用 `GameRes.dll`、`ArcFormats.dll`。 |
+| [krkrxp3](https://github.com/DarlingGoose/krkrxp3) | DarlingGoose | 上游未附明确许可证，按原样收录 | XP3 解包 / 重打包后端与命令行工具；保留其 README 与 LICENSE。 |
+| [BlueKiri](https://github.com/BlueM2ST/BlueKiri) | BlueM1ST（GitHub：BlueM2ST） | 上游未附明确许可证，按原样收录并集成 | 拆分 / 回填 `.ks` 与 TL（机器翻译）读取 / 回填的原始脚本与思路；界面版把其中 4 个文本功能做成了表单标签页。 |
+| [LunaTranslator](https://github.com/HIllya51/LunaTranslator) | HIllya51 与贡献者 | GPL-3.0 | 同系列 VNTranslate 在「输入采集与翻译引擎分离」等交互设计上的参考；未复制其源代码。 |
+
+上述项目均由作者与社区以**非盈利方式**维护，并非商业软件；本仓库同样不通过上述项目的名称或代码营利，与各上游项目之间不存在商业合作或授权关系。第三方组件的版权与许可仍归原作者所有，详见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+
 ## 界面预览
 
 ![KiriKiri 工坊 2.3 主界面](docs/screenshots/v2.3-main.png)
@@ -20,7 +33,7 @@ KiriKiri 游戏资源与翻译工具集：**KiriKiri 工坊（归档文件管理
 | `krkrxp3/manager/` | 主界面源码：`krkrxp3_manager.py`、`bluekiri_gui.py`、`xp3_format.py`、图标、旧版启动脚本和单独 README。 |
 | `krkrxp3/` | `krkrxp3.exe` 与说明（上游 DarlingGoose/krkrxp3）；纯 XP3 命令行解包/打包/看索引。 |
 | `GARbro/` | GARbro-Mod 1.0.2.3 的 Windows 二进制（上游 crskycode/GARbro，MIT）。 |
-| `garbro-bridge/` | C#/.NET 桥接，`garbro_bridge.exe` + `garbro_bridge.cs`；让主界面直接调用 GARbro 的通用归档浏览/解包与 XP3 解密能力。 |
+| `garbro-bridge/` | C#/.NET 桥接，`garbro_bridge.exe` + `garbro_bridge.cs`；让主界面直接调用 GARbro 的通用归档浏览/解包与 XP3 解密能力。另有 `garbro_cx_repack.cs` / `garbro_cx_repack.exe`，供 VNTranslate 等下游调用 GARbro 的 Cx 方案重打包（见 v1.9.10 的 Saku 集成）。 |
 | `BlueKiri/` | 原 BlueKiri 0.6 命令行脚本（作者 BlueM1ST）；主界面里的 BlueKiri 文本工具已把文本操作做成了表单。 |
 | `工具使用说明.md` | 四个工具的使用方法、限制、完整工作流。 |
 
@@ -104,11 +117,12 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed `
 - GARbro / GARbro-Mod：MIT（morkt / crskycode）
 - krkrxp3：DarlingGoose/krkrxp3（上游 `LICENSE` 为空，未声明明确许可证；按原样收录）
 - BlueKiri：作者 BlueM1ST，版本 0.6（未发现明确许可证；按原样收录并修改集成逻辑）
-- 本次新增的 KiriKiri 工坊界面、GARbro 桥接和整合文档：未另行指定许可证。
+- LunaTranslator：仅作同系列 VNTranslate 的设计参考（GPL-3.0，未复制源代码）。
+- 本项目新增的 KiriKiri 工坊界面、GARbro 桥接和整合文档：**MIT License**（见 [`LICENSE`](LICENSE)），不改变上列第三方组件的原许可。
 
 ## 同步
 
-本仓库在本地 `tools/` 目录维护，GitHub 为 **private** 仓库 `kirikiri-toolkit`。后续更新：
+本仓库在本地 `tools/` 目录维护，GitHub 为 **public** 仓库 [`kirikiri-toolkit`](https://github.com/HW742944354/kirikiri-toolkit)。后续更新：
 
 ```powershell
 git add -A

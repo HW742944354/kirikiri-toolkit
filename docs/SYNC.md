@@ -4,11 +4,11 @@
 
 ## 仓库
 
-- 名称：`kirikiri-toolkit`（私有仓库，首次创建时用）
+- 名称：`kirikiri-toolkit`（**公开仓库**，非盈利开源项目）
 - 远程：`origin` → `https://github.com/HW742944354/kirikiri-toolkit.git`
 - GitHub 账号：`HW742944354`
 
-如果仓库要改为公开，请在 GitHub 仓库的 **Settings → General → Danger Zone → Change visibility** 中操作（或使用 GitHub API 的 PATCH `/repos/{owner}/{repo}`）。
+仓库已于 2027-01-01 调整为 public；公开后请继续确保不要把密钥、个人配置或游戏资源提交到 Git。开源引用与许可说明见根目录 `README.md` 与 `THIRD_PARTY_NOTICES.md`。
 
 ## 日常更新
 
