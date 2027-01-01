@@ -118,7 +118,7 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed `
 - krkrxp3：DarlingGoose/krkrxp3（上游 `LICENSE` 为空，未声明明确许可证；按原样收录）
 - BlueKiri：作者 BlueM1ST，版本 0.6（未发现明确许可证；按原样收录并修改集成逻辑）
 - LunaTranslator：仅作同系列 VNTranslate 的设计参考（GPL-3.0，未复制源代码）。
-- 本项目新增的 KiriKiri 工坊界面、GARbro 桥接和整合文档：**MIT License**（见 [`LICENSE`](LICENSE)），不改变上列第三方组件的原许可。
+- 本项目新增的 KiriKiri 工坊界面、GARbro 桥接和整合文档：**MIT + NO CLAUDE License（MITNC-1.0，`LicenseRef-MITNC-1.0`，Source-Available 非 OSI 开源协议，见 [`LICENSE`](LICENSE)）**，显式排除 Anthropic / Claude 及其关联方与爬虫/训练评估管线使用，不改变上列第三方组件的原许可。
 
 ## 同步
 
